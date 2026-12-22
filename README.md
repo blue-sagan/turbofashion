@@ -2,7 +2,7 @@
 Rust Cloudflare Worker backend, D1 inventory and sales database, R2 product image bucket, HTML/CSS/JavaScript storefront and private operations interface.
 
 ## Brand colours
-Ink #18212F; sky blue #39A9E8; lime #A8E833; white #FFFFFF. The prohibited navy colour is not used.
+Ink #202830; sky blue #39A9E8; lime #A8E833; white #FFFFFF. The prohibited navy colour is not used.
 
 ## PWA
 The root manifest installs the storefront shell. The service worker caches only same-origin static GET shell assets. API requests are never cached.
