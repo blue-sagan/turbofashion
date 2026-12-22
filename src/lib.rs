@@ -73,7 +73,9 @@ async fn ai_answer(env:&Env,question:&str,context:&str)->Result<Option<String>>{
  let data=response.json::<serde_json::Value>().await?;
  Ok(data["choices"][0]["message"]["content"].as_str().map(str::to_owned))
 }
-fn cookie(req:&Request)->Option<String>{req.headers().get("Cookie").ok().flatten()?.split(';').map(str::trim).find_map(|p|{let(k,v)=p.split_once('=')?;(k=="tf_session").then(||v.to_string())})}
+fn cookie_value(req:&Request,name:&str)->Option<String>{req.headers().get("Cookie").ok().flatten()?.split(';').map(str::trim).find_map(|p|{let(k,v)=p.split_once('=')?;(k==name).then(||v.to_string())})}
+fn cookie(req:&Request)->Option<String>{cookie_value(req,"tf_session")}
+fn oauth_redirect(location:&str,cookie_value:&str)->Result<Response>{let mut r=Response::ok("")?.with_status(302);r.headers_mut().set("Location",location)?;r.headers_mut().set("Set-Cookie",cookie_value)?;Ok(r)}
 async fn auth(req:&Request,env:&Env)->Result<Option<User>>{
  let Some(token)=cookie(req) else{return Ok(None)};let hashed=token_hash(&token);
  let db=env.d1("DB")?;
@@ -146,6 +148,52 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
    db.prepare("DELETE FROM sessions WHERE user_id=?1").bind(&[uid.into()])?
   ]).await?;
   return reply(&serde_json::json!({"ok":true,"message":"Password reset. Sign in with your new password."}),200)
+ }
+ if path=="/api/auth/google" && method==Method::Get {
+  let client=env.secret("GOOGLE_CLIENT_ID")?.to_string();
+  let base=env.var("PUBLIC_BASE_URL")?.to_string().trim_end_matches('/').to_string();
+  let redirect=format!("{}/api/auth/google/callback",base);
+  let state=Uuid::new_v4().simple().to_string();
+  let url=format!("https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope=openid%20email%20profile&state={}&prompt=select_account",client,redirect,state);
+  return oauth_redirect(&url,&format!("tf_google_state={}; Path=/api/auth/google; HttpOnly; Secure; SameSite=Lax; Max-Age=600",state))
+ }
+ if path=="/api/auth/google/callback" && method==Method::Get {
+  let url=req.url()?;
+  let state=url.query_pairs().find(|(k,_)|k=="state").map(|(_,v)|v.to_string()).unwrap_or_default();
+  let code=url.query_pairs().find(|(k,_)|k=="code").map(|(_,v)|v.to_string()).unwrap_or_default();
+  let expected=cookie_value(&req,"tf_google_state").unwrap_or_default();
+  if state.is_empty()||code.is_empty()||state!=expected{return error("Google sign-in could not be verified. Please try again.",400)}
+  let client=env.secret("GOOGLE_CLIENT_ID")?.to_string();
+  let secret=env.secret("GOOGLE_CLIENT_SECRET")?.to_string();
+  let base=env.var("PUBLIC_BASE_URL")?.to_string().trim_end_matches('/').to_string();
+  let redirect=format!("{}/api/auth/google/callback",base);
+  let body=format!("code={}&client_id={}&client_secret={}&redirect_uri={}&grant_type=authorization_code",code,client,secret,redirect);
+  let headers=Headers::new();headers.set("Content-Type","application/x-www-form-urlencoded")?;
+  let mut init=RequestInit::new();init.with_method(Method::Post).with_headers(headers).with_body(Some(JsValue::from_str(&body)));
+  let token_request=Request::new_with_init("https://oauth2.googleapis.com/token",&init)?;
+  let mut token_response=Fetch::Request(token_request).send().await?;
+  if !(200..300).contains(&token_response.status_code()){return error("Google sign-in failed. Please try again.",401)}
+  let token_data=token_response.json::<serde_json::Value>().await?;
+  let access=token_data["access_token"].as_str().unwrap_or("");
+  if access.is_empty(){return error("Google did not return an access token.",401)}
+  let user_headers=Headers::new();user_headers.set("Authorization",&format!("Bearer {}",access))?;
+  let mut user_init=RequestInit::new();user_init.with_method(Method::Get).with_headers(user_headers);
+  let user_request=Request::new_with_init("https://www.googleapis.com/oauth2/v3/userinfo",&user_init)?;
+  let mut user_response=Fetch::Request(user_request).send().await?;
+  if !(200..300).contains(&user_response.status_code()){return error("Unable to verify your Google account.",401)}
+  let profile=user_response.json::<serde_json::Value>().await?;
+  let email=profile["email"].as_str().unwrap_or("").trim().to_lowercase();
+  let verified=profile["email_verified"].as_bool().unwrap_or(false);
+  if !verified||email.is_empty(){return error("Use a Google account with a verified email address.",403)}
+  let db=env.d1("DB")?;
+  let record=db.prepare("SELECT id,email,role FROM users WHERE email=?1 COLLATE NOCASE AND active=1 AND verified_at IS NOT NULL")
+   .bind(&[email.into()])?.first::<User>(None).await?;
+  let Some(record)=record else{return error("This Google email is not registered for TURBO FASHIONS staff access. Ask an administrator to create your account first.",403)};
+  let raw=format!("{}{}",Uuid::new_v4().simple(),Uuid::new_v4().simple());
+  let hash=token_hash(&raw);let sid=Uuid::new_v4().to_string();
+  db.prepare("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?1,?2,?3,datetime('now','+7 days'))")
+   .bind(&[sid.into(),record.id.into(),hash.into()])?.run().await?;
+  return oauth_redirect(&format!("{}/app/",base),&format!("tf_session={}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800, tf_google_state=; Path=/api/auth/google; HttpOnly; Secure; SameSite=Lax; Max-Age=0",raw))
  }
  if path=="/api/auth/login" && method==Method::Post {
   let input:LoginInput=req.json().await?;
