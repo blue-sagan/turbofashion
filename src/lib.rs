@@ -95,11 +95,11 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let email=input.email.trim().to_lowercase();
   if !email.contains('@')||input.password.len()<12||input.password.len()>128{return error("Use a valid email and a password of at least 12 characters",400)}
   let id=Uuid::new_v4().to_string();let hash=password_hash(&input.password)?;
-  db.batch(vec![
-   db.prepare("INSERT INTO bootstrap_claim(id) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM users)") ,
+  if db.batch(vec![
+   db.prepare("INSERT INTO bootstrap_claim(id) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM users)"),
    db.prepare("INSERT INTO users(id,email,password_hash,role) SELECT ?1,?2,?3,'admin' WHERE EXISTS (SELECT 1 FROM bootstrap_claim WHERE id=1)")
     .bind(&[id.clone().into(),email.clone().into(),hash.into()])?
-  ]).await.map_err(|_|Error::RustError("Initial administrator is already configured".into()))?;
+  ]).await.is_err(){return error("Initial administrator is already configured",409)}
   let created=db.prepare("SELECT id FROM users WHERE id=?1").bind(&[id.clone().into()])?.first::<serde_json::Value>(None).await?;
   if created.is_none(){return error("Initial administrator is already configured",409)}
   if !matches!(issue_email_token(&db,&id,&email,"verify",&env).await,Ok(true)) {
