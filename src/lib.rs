@@ -143,6 +143,36 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let r=db.prepare("SELECT m.id,m.quantity_delta,m.reason,m.created_at,p.name AS product_name FROM inventory_movements m JOIN product_variants v ON v.id=m.variant_id JOIN products p ON p.id=v.product_id ORDER BY m.created_at DESC LIMIT 100").all().await?;
   return reply(&serde_json::json!({"movements":r.results}),200)
  }
+ if path.starts_with("/api/sales/") && path.ends_with("/receipt") && method==Method::Get {
+  let sale_id=path.split('/').nth(3).unwrap_or("");
+  if sale_id.is_empty(){return error("Receipt not found",404)}
+  let sale=db.prepare("SELECT s.id,s.receipt_number,s.total_minor,s.subtotal_minor,s.discount_minor,s.payment_method,s.currency,s.created_at,c.name AS customer_name,c.email AS customer_email,c.phone AS customer_phone FROM sales s LEFT JOIN customers c ON c.id=s.customer_id WHERE s.id=?1")
+   .bind(&[sale_id.to_string().into()])?.first::<serde_json::Value>(None).await?;
+  let Some(sale)=sale else{return error("Receipt not found",404)};
+  let items=db.prepare("SELECT product_name,sku,size,colour,quantity,unit_price_minor,discount_minor,line_total_minor FROM sale_items WHERE sale_id=?1 ORDER BY rowid")
+   .bind(&[sale_id.to_string().into()])?.all().await?;
+  return reply(&serde_json::json!({"receipt":{"sale":sale,"items":items.results}}),200)
+ }
+ if path=="/api/reports/sales" && method==Method::Get {
+  let url=req.url()?;
+  let period=url.search_params().get("period").unwrap_or_else(||"day".to_string());
+  let filter=match period.as_str(){
+   "week"=>"strftime('%Y-%W',created_at,'+3 hours')=strftime('%Y-%W','now','+3 hours')",
+   "month"=>"strftime('%Y-%m',created_at,'+3 hours')=strftime('%Y-%m','now','+3 hours')",
+   _=>"date(created_at,'+3 hours')=date('now','+3 hours')"
+  };
+  let summary_sql=format!("SELECT count(*) AS sales_count,COALESCE(sum(total_minor),0) AS revenue_minor,COALESCE(sum(discount_minor),0) AS discount_minor,COALESCE((SELECT sum(quantity) FROM sale_items si JOIN sales sx ON sx.id=si.sale_id WHERE {}),0) AS units_sold FROM sales WHERE {}",filter,filter);
+  let summary=db.prepare(summary_sql).first::<serde_json::Value>(None).await?.unwrap_or_default();
+  let best_sql=format!("SELECT si.product_name,COALESCE(sum(si.quantity),0) AS quantity_sold,COALESCE(sum(si.line_total_minor),0) AS revenue_minor FROM sale_items si JOIN sales s ON s.id=si.sale_id WHERE {} GROUP BY si.product_name ORDER BY quantity_sold DESC LIMIT 10",filter);
+  let best=db.prepare(best_sql).all().await?;
+  return reply(&serde_json::json!({"period":period,"sales_count":summary["sales_count"],"revenue_minor":summary["revenue_minor"],"discount_minor":summary["discount_minor"],"units_sold":summary["units_sold"],"best_sellers":best.results}),200)
+ }
+ if path=="/api/ai/ask" && method==Method::Post {
+  let body:serde_json::Value=req.json().await?;
+  let question=body["question"].as_str().unwrap_or("").trim();
+  if question.is_empty()||question.len()>1000{return error("Enter a question up to 1,000 characters",400)}
+  return error("AI provider is not configured yet. Store records remain protected.",503)
+ }
  if path=="/api/products"&&method==Method::Get{
   let r=db.prepare("SELECT p.id product_id,p.name,v.id variant_id,v.sku,v.size,v.colour,v.price_minor,v.quantity,v.low_stock_threshold,v.active,CASE WHEN p.image_key IS NULL THEN NULL ELSE '/api/images/'||p.image_key END AS image_url FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.active=1 AND v.active=1 ORDER BY p.name").all().await?;
   return reply(&serde_json::json!({"products":r.results}),200)
