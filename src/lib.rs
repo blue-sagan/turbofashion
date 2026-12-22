@@ -91,17 +91,21 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let expected=env.secret("BOOTSTRAP_TOKEN")?.to_string();
   if expected.len()<32||supplied!=expected{return error("Invalid bootstrap authorization",403)}
   let db=env.d1("DB")?;
-  let count=db.prepare("SELECT count(*) AS count FROM users").first::<serde_json::Value>(None).await?.unwrap_or_default();
-  if count["count"].as_i64().unwrap_or(0)>0{return error("Initial administrator is already configured",409)}
   let input:BootstrapInput=req.json().await?;
   let email=input.email.trim().to_lowercase();
   if !email.contains('@')||input.password.len()<12||input.password.len()>128{return error("Use a valid email and a password of at least 12 characters",400)}
   let id=Uuid::new_v4().to_string();let hash=password_hash(&input.password)?;
-  db.prepare("INSERT INTO users(id,email,password_hash,role) VALUES(?1,?2,?3,'admin')")
-   .bind(&[id.clone().into(),email.clone().into(),hash.into()])?.run().await?;
+  db.batch(vec![
+   db.prepare("INSERT INTO bootstrap_claim(id) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM users)") ,
+   db.prepare("INSERT INTO users(id,email,password_hash,role) SELECT ?1,?2,?3,'admin' WHERE EXISTS (SELECT 1 FROM bootstrap_claim WHERE id=1)")
+    .bind(&[id.clone().into(),email.clone().into(),hash.into()])?
+  ]).await.map_err(|_|Error::RustError("Initial administrator is already configured".into()))?;
+  let created=db.prepare("SELECT id FROM users WHERE id=?1").bind(&[id.clone().into()])?.first::<serde_json::Value>(None).await?;
+  if created.is_none(){return error("Initial administrator is already configured",409)}
   if !matches!(issue_email_token(&db,&id,&email,"verify",&env).await,Ok(true)) {
    db.prepare("DELETE FROM email_tokens WHERE user_id=?1").bind(&[id.clone().into()])?.run().await?;
-   db.prepare("DELETE FROM users WHERE id=?1").bind(&[id.into()])?.run().await?;
+   db.prepare("DELETE FROM users WHERE id=?1").bind(&[id.clone().into()])?.run().await?;
+   db.prepare("DELETE FROM bootstrap_claim WHERE id=1").run().await?;
    return error("Verification email could not be sent; check email configuration",502)
   }
   return reply(&serde_json::json!({"ok":true,"message":"Administrator created. Check your email to verify the account."}),201)
