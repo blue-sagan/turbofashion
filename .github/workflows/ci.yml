@@ -20,9 +20,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Run browser-shell tests
         run: node --test tests/*.test.mjs
-      - name: Install worker-build
-        run: cargo install worker-build --locked
       - name: Check browser JavaScript syntax
         run: node --check public/app/app.js && node --check public/sw.js
-      - name: Compile Rust Worker
-        run: worker-build --release
+      - name: Compile Rust Worker to WebAssembly
+        run: cargo build --release --target wasm32-unknown-unknown
