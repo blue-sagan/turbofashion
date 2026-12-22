@@ -24,3 +24,6 @@ Configure these values in Cloudflare Worker settings (never commit them):
 - Variable `PUBLIC_BASE_URL` (the deployed origin, with no trailing slash)
 
 Use `/app/setup.html` once to create the first administrator. The account remains pending until the verification email is used. Admin-created staff accounts also require email verification. Password recovery uses one-time 24-hour tokens. The initial setup page is public, but the bootstrap secret is required and bootstrap is permanently closed once the first user exists.
+
+## AI configuration
+The assistant sends only fixed, permission-appropriate D1 query results to the configured model. It never receives database access or credentials. Set Worker variables `AI_PROVIDER=workers_ai`, `CF_ACCOUNT_ID`, `AI_MODEL`, and optionally `AI_GATEWAY_ID=default`; set secret `AI_API_KEY` to a Cloudflare API token authorized for Workers AI. For an OpenAI-compatible alternative, set `AI_PROVIDER` to a non-Workers-AI provider, `AI_PROVIDER_URL` to its chat-completions endpoint, `AI_MODEL` to its model name, and `AI_API_KEY` to its server-side key. The provider key is never sent to the browser.
