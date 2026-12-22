@@ -22,6 +22,10 @@ Configure these values in Cloudflare Worker settings (never commit them):
 - Secret `RESEND_API_KEY`
 - Variable `EMAIL_FROM` (verified sender address in the email provider)
 - Variable `PUBLIC_BASE_URL` (the deployed origin, with no trailing slash)
+- Secret `GOOGLE_CLIENT_ID` (Google OAuth 2.0 Web application client ID)
+- Secret `GOOGLE_CLIENT_SECRET` (matching OAuth client secret)
+
+For Google sign-in, register the exact authorized redirect URI `https://turbofashions.pages.dev/api/auth/google/callback` in Google Cloud Console (or use the production custom domain if the site is moved there). Add the two Google OAuth secrets to the Cloudflare Worker. Google sign-in matches a verified Google email to an existing active, verified TURBO FASHIONS user; it does not auto-create staff accounts or grant access to unregistered addresses.
 
 Use `/app/setup.html` once to create the first administrator. The account remains pending until the verification email is used. Admin-created staff accounts also require email verification. Password recovery uses one-time 24-hour tokens. The initial setup page is public, but the bootstrap secret is required and bootstrap is permanently closed once the first user exists.
 
