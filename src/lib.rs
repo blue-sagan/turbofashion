@@ -18,7 +18,7 @@ async fn auth(req:&Request,env:&Env)->Result<Option<User>>{
 pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
  let path=req.path();let method=req.method();
  if path=="/api/health"{return reply(&serde_json::json!({"ok":true,"service":"turbo-fashions"}),200)}
- if !path.starts_with("/api/"){return env.assets("ASSETS")?.fetch(req).await}
+ if !path.starts_with("/api/"){return Response::error("Not found",404)}
  let user=match auth(&req,&env).await?{Some(u)=>u,None=>return error("Authentication required",401)};
  let db=env.d1("DB")?;
  if path=="/api/me"{return reply(&serde_json::json!({"user":user}),200)}
