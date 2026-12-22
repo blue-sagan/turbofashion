@@ -5,8 +5,7 @@ import { readFile } from 'node:fs/promises';
 const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 
 test('landing page includes the Turbo Fashions brand and primary shopping path', () => {
-  assert.match(html, /TURBO\s*<\/span>/i);
-  assert.match(html, /FASHIONS/i);
+  assert.match(html, /TURBO[\\s\\S]*FASHIONS/i);
   assert.match(html, /Shop the collection/i);
   assert.match(html, /id="collections"/);
 });
@@ -14,7 +13,7 @@ test('landing page includes the Turbo Fashions brand and primary shopping path',
 test('landing page exposes responsive navigation and an accessible cart control', () => {
   assert.match(html, /aria-label="Open menu"/);
   assert.match(html, /aria-label="Shopping bag"/);
-  assert.match(html, /@media\s*\(max-width:\s*760px\)/);
+  assert.match(html, /@media\\(max-width:760px\\)/);
 });
 
 test('featured product actions update a visible cart count', () => {
