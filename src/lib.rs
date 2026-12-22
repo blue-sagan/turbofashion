@@ -301,7 +301,11 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let Some(sale)=sale else{return error("Receipt not found",404)};
   let items=db.prepare("SELECT product_name,sku,size,colour,quantity,unit_price_minor,discount_minor,line_total_minor FROM sale_items WHERE sale_id=?1 ORDER BY rowid")
    .bind(&[sale_id.to_string().into()])?.all().await?;
-  return reply(&serde_json::json!({"receipt":{"sale":sale,"items":items.results::<serde_json::Value>()?}}),200)
+  let store_name=env.var("STORE_NAME").map(|v|v.to_string()).unwrap_or_else(|_|"TURBO FASHIONS".to_string());
+  let store_address=env.var("STORE_ADDRESS").map(|v|v.to_string()).unwrap_or_default();
+  let store_phone=env.var("STORE_PHONE").map(|v|v.to_string()).unwrap_or_default();
+  let store_email=env.var("STORE_EMAIL").map(|v|v.to_string()).unwrap_or_default();
+  return reply(&serde_json::json!({"receipt":{"sale":sale,"items":items.results::<serde_json::Value>()?,"store":{"name":store_name,"address":store_address,"phone":store_phone,"email":store_email}}}),200)
  }
  if path=="/api/reports/sales" && method==Method::Get {
   if user.role!="admin"{return error("Administrator permission required",403)}
