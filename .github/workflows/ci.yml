@@ -30,7 +30,7 @@ jobs:
         with:
           name: turbo-fashions-worker
           path: |
-            build/worker/
+            build/
             public/
             migrations/
             wrangler.toml
