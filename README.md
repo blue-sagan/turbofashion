@@ -15,3 +15,12 @@ Build and validate locally, apply the migration to the dedicated D1 database, co
 
 ## Important status
 The current commit establishes the schema, inventory ledger triggers, atomic sale backend foundation, storefront PWA and operations UI scaffold. Email/password enrollment, verification and recovery, complete dashboard/report/receipt endpoints, R2 upload, AI provider integration and end-to-end verification remain incomplete. Do not onboard staff or treat the application as production-ready until those paths are implemented and tested. Never commit secrets; this repository is public.
+
+## Required Worker configuration before authentication can be used
+Configure these values in Cloudflare Worker settings (never commit them):
+- Secret `BOOTSTRAP_TOKEN` (at least 32 characters, used once to create the first administrator)
+- Secret `RESEND_API_KEY`
+- Variable `EMAIL_FROM` (verified sender address in the email provider)
+- Variable `PUBLIC_BASE_URL` (the deployed origin, with no trailing slash)
+
+Use `/app/setup.html` once to create the first administrator. The account remains pending until the verification email is used. Admin-created staff accounts also require email verification. Password recovery uses one-time 24-hour tokens. The initial setup page is public, but the bootstrap secret is required and bootstrap is permanently closed once the first user exists.
