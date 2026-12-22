@@ -54,7 +54,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   for (v,qty,price,amount) in rows{
    let item=Uuid::new_v4().to_string();
    batch.push(db.prepare("INSERT INTO sale_items(id,sale_id,variant_id,product_name,sku,size,colour,quantity,unit_price_minor,discount_minor,line_total_minor) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10)")
-   .bind(&[item.into(),id.clone().into(),v["id"].as_str().unwrap_or("").to_string().into(),v["name"].as_str().unwrap_or("").to_string().into(),v["sku"].as_str().unwrap_or("").to_string().into(),v["size"].as_str().unwrap_or("").to_string().into(),v["colour"].as_str().unwrap_or("").to_string().into(),qty.into(),jn(price),jn(amount)])?);
+   .bind(&[item.into(),id.clone().into(),v["id"].as_str().unwrap_or("").to_string().into(),v["name"].as_str().unwrap_or("").to_string().into(),v["sku"].as_str().unwrap_or("").to_string().into(),v["size"].as_str().unwrap_or("").to_string().into(),v["colour"].as_str().unwrap_or("").to_string().into(),jn(qty),jn(price),jn(amount)])?);
   }
   // D1 batch is atomic. Trigger-generated inventory movements roll back with the sale on any failure.
   db.batch(batch).await?;
