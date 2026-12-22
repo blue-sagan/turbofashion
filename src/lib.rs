@@ -18,7 +18,7 @@ use worker::*;
 #[derive(Deserialize)] struct Movement{variant_id:String,quantity_delta:i64,reason:String}
 #[derive(Deserialize)] struct Sale{ idempotency_key:String,payment_method:String,discount_minor:i64,customer_name:Option<String>,customer_email:Option<String>,customer_phone:Option<String>,items:Vec<Line> }
 #[derive(Deserialize)] struct Line{variant_id:String,quantity:i64}
-fn reply<T:Serialize>(v:&T,status:u16)->Result<Response>{Response::from_json(v)?.with_status(status)}
+fn reply<T:Serialize>(v:&T,status:u16)->Result<Response>{Ok(Response::from_json(v)?.with_status(status))}
 fn error(s:&str,status:u16)->Result<Response>{reply(&serde_json::json!({"error":s}),status)}
 fn token_hash(token:&str)->String{hex::encode(Sha256::digest(token.as_bytes()))}
 fn jn(value:i64)->JsValue{JsValue::from_f64(value as f64)}
@@ -34,7 +34,7 @@ async fn send_email(env:&Env,to:&str,subject:&str,html:&str)->Result<bool>{
  let mut init=RequestInit::new();init.with_method(Method::Post).with_headers(headers).with_body(Some(JsValue::from_str(&body)));
  let request=Request::new_with_init("https://api.resend.com/emails",&init)?;
  let response=Fetch::Request(request).send().await?;
- Ok((200..300).contains(&response.status()))
+ Ok((200..300).contains(&response.status_code()))
 }
 async fn issue_email_token(db:&D1Database,user_id:&str,email:&str,purpose:&str,env:&Env)->Result<bool>{
  let raw=format!("{}{}",Uuid::new_v4().simple(),Uuid::new_v4().simple());
@@ -240,7 +240,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let stock=db.prepare("SELECT COALESCE(sum(price_minor*quantity),0) AS stock_value_minor,sum(CASE WHEN quantity<=low_stock_threshold THEN 1 ELSE 0 END) AS low_stock_count FROM product_variants WHERE active=1").first::<serde_json::Value>(None).await?.unwrap_or_default();
   let low=db.prepare("SELECT p.name,v.sku,v.quantity,v.low_stock_threshold FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND v.quantity<=v.low_stock_threshold ORDER BY v.quantity ASC LIMIT 20").all().await?;
   let activity=db.prepare("SELECT p.name||' · '||m.reason AS description,m.created_at FROM inventory_movements m JOIN product_variants v ON v.id=m.variant_id JOIN products p ON p.id=v.product_id ORDER BY m.created_at DESC LIMIT 10").all().await?;
-  return reply(&serde_json::json!({"sales_count":sales["sales_count"],"revenue_minor":sales["revenue_minor"],"stock_value_minor":stock["stock_value_minor"],"low_stock_count":stock["low_stock_count"],"low_stock":low.results,"recent_activity":activity.results}),200)
+  return reply(&serde_json::json!({"sales_count":sales["sales_count"],"revenue_minor":sales["revenue_minor"],"stock_value_minor":stock["stock_value_minor"],"low_stock_count":stock["low_stock_count"],"low_stock":low.results::<serde_json::Value>()?,"recent_activity":activity.results::<serde_json::Value>()?}),200)
  }
  if path=="/api/products"&&method==Method::Post {
   if user.role!="admin"{return error("Administrator permission required",403)}
@@ -291,7 +291,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
  }
  if path=="/api/inventory/movements"&&method==Method::Get {
   let r=db.prepare("SELECT m.id,m.quantity_delta,m.reason,m.created_at,p.name AS product_name FROM inventory_movements m JOIN product_variants v ON v.id=m.variant_id JOIN products p ON p.id=v.product_id ORDER BY m.created_at DESC LIMIT 100").all().await?;
-  return reply(&serde_json::json!({"movements":r.results}),200)
+  return reply(&serde_json::json!({"movements":r.results::<serde_json::Value>()?}),200)
  }
  if path.starts_with("/api/sales/") && path.ends_with("/receipt") && method==Method::Get {
   let sale_id=path.split('/').nth(3).unwrap_or("");
@@ -301,12 +301,12 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let Some(sale)=sale else{return error("Receipt not found",404)};
   let items=db.prepare("SELECT product_name,sku,size,colour,quantity,unit_price_minor,discount_minor,line_total_minor FROM sale_items WHERE sale_id=?1 ORDER BY rowid")
    .bind(&[sale_id.to_string().into()])?.all().await?;
-  return reply(&serde_json::json!({"receipt":{"sale":sale,"items":items.results}}),200)
+  return reply(&serde_json::json!({"receipt":{"sale":sale,"items":items.results::<serde_json::Value>()?}}),200)
  }
  if path=="/api/reports/sales" && method==Method::Get {
   if user.role!="admin"{return error("Administrator permission required",403)}
   let url=req.url()?;
-  let period=url.search_params().get("period").unwrap_or_else(||"day".to_string());
+  let period=url.query_pairs().find(|(key,_)|key=="period").map(|(_,value)|value.to_string()).unwrap_or_else(||"day".to_string());
   let filter=match period.as_str(){
    "week"=>"strftime('%Y-%W',created_at,'+3 hours')=strftime('%Y-%W','now','+3 hours')",
    "month"=>"strftime('%Y-%m',created_at,'+3 hours')=strftime('%Y-%m','now','+3 hours')",
@@ -316,7 +316,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let summary=db.prepare(summary_sql).first::<serde_json::Value>(None).await?.unwrap_or_default();
   let best_sql=format!("SELECT si.product_name,COALESCE(sum(si.quantity),0) AS quantity_sold,COALESCE(sum(si.line_total_minor),0) AS revenue_minor FROM sale_items si JOIN sales s ON s.id=si.sale_id WHERE {} GROUP BY si.product_name ORDER BY quantity_sold DESC LIMIT 10",filter);
   let best=db.prepare(best_sql).all().await?;
-  return reply(&serde_json::json!({"period":period,"sales_count":summary["sales_count"],"revenue_minor":summary["revenue_minor"],"discount_minor":summary["discount_minor"],"units_sold":summary["units_sold"],"best_sellers":best.results}),200)
+  return reply(&serde_json::json!({"period":period,"sales_count":summary["sales_count"],"revenue_minor":summary["revenue_minor"],"discount_minor":summary["discount_minor"],"units_sold":summary["units_sold"],"best_sellers":best.results::<serde_json::Value>()?}),200)
  }
  if path=="/api/ai/ask" && method==Method::Post {
   let body:serde_json::Value=req.json().await?;
@@ -326,19 +326,19 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let low=db.prepare("SELECT p.name,v.sku,v.size,v.colour,v.quantity,v.low_stock_threshold FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND v.quantity<=v.low_stock_threshold ORDER BY v.quantity ASC LIMIT 25").all().await?;
   let best=db.prepare("SELECT si.product_name,sum(si.quantity) AS units_sold,sum(si.line_total_minor) AS revenue_minor FROM sale_items si JOIN sales s ON s.id=si.sale_id WHERE s.created_at>=datetime('now','-30 days') GROUP BY si.product_name ORDER BY units_sold DESC LIMIT 10").all().await?;
   let movements=db.prepare("SELECT p.name,m.quantity_delta,m.reason,m.created_at FROM inventory_movements m JOIN product_variants v ON v.id=m.variant_id JOIN products p ON p.id=v.product_id ORDER BY m.created_at DESC LIMIT 10").all().await?;
-  let context=serde_json::json!({"dashboard":dashboard,"low_stock":low.results,"best_sellers_last_30_days":best.results,"recent_stock_movements":movements.results}).to_string();
+  let context=serde_json::json!({"dashboard":dashboard,"low_stock":low.results::<serde_json::Value>()?,"best_sellers_last_30_days":best.results::<serde_json::Value>()?,"recent_stock_movements":movements.results::<serde_json::Value>()?}).to_string();
   return match ai_answer(&env,question,&context).await?{Some(answer)=>reply(&serde_json::json!({"answer":answer}),200),None=>error("AI provider is not configured or is temporarily unavailable. Configure AI_API_KEY, AI_MODEL and the provider settings.",503)}
  }
  if path=="/api/products"&&method==Method::Get{
   let r=db.prepare("SELECT p.id product_id,p.name,p.description,c.name category_name,v.id variant_id,v.sku,v.size,v.colour,v.price_minor,v.quantity,v.low_stock_threshold,v.active,CASE WHEN p.image_key IS NULL THEN NULL ELSE '/api/images/'||p.image_key END AS image_url FROM products p JOIN product_variants v ON v.product_id=p.id LEFT JOIN categories c ON c.id=p.category_id WHERE p.active=1 AND v.active=1 ORDER BY p.name").all().await?;
-  return reply(&serde_json::json!({"products":r.results}),200)
+  return reply(&serde_json::json!({"products":r.results::<serde_json::Value>()?}),200)
  }
  if path=="/api/sales"&&method==Method::Get{
   let r=db.prepare("SELECT s.id,s.receipt_number,s.total_minor,s.payment_method,s.created_at,u.email staff_email,c.name customer_name FROM sales s JOIN users u ON u.id=s.staff_id LEFT JOIN customers c ON c.id=s.customer_id ORDER BY s.created_at DESC LIMIT 100").all().await?;
-  return reply(&serde_json::json!({"sales":r.results}),200)
+  return reply(&serde_json::json!({"sales":r.results::<serde_json::Value>()?}),200)
  }
  if path=="/api/auth/logout"&&method==Method::Post{
-  if let Some(t)=cookie(&req){let hashed=token_hash(&t);db.prepare("DELETE FROM sessions WHERE token_hash=?1").bind(&[hashed.into()])?.run().await?}
+  if let Some(t)=cookie(&req){let hashed=token_hash(&t);db.prepare("DELETE FROM sessions WHERE token_hash=?1").bind(&[hashed.into()])?.run().await?;}
   let mut r=Response::empty()?;r.headers_mut().set("Set-Cookie","tf_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0")?;return Ok(r)
  }
  error("Endpoint not implemented",404)
