@@ -41,7 +41,6 @@ async fn issue_email_token(db:&D1Database,user_id:&str,email:&str,purpose:&str,e
  db.prepare("INSERT INTO email_tokens(id,user_id,token_hash,purpose,expires_at) VALUES(?1,?2,?3,?4,datetime('now','+1 day'))")
   .bind(&[id.into(),user_id.to_string().into(),hash.into(),purpose.to_string().into()])?.run().await?;
  let base=env.var("PUBLIC_BASE_URL")?.to_string().trim_end_matches('/').to_string();
- let action=if purpose=="verify"{"verify"}else{"reset-password"};
  let page=if purpose=="verify"{"verify.html"}else{"reset-password.html"};
  let url=format!("{}/app/{}?token={}",base,page,raw);
  let subject=if purpose=="verify"{"Verify your TURBO FASHIONS account"}else{"Reset your TURBO FASHIONS password"};
@@ -73,7 +72,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let id=Uuid::new_v4().to_string();let hash=password_hash(&input.password)?;
   db.prepare("INSERT INTO users(id,email,password_hash,role) VALUES(?1,?2,?3,'admin')")
    .bind(&[id.clone().into(),email.clone().into(),hash.into()])?.run().await?;
-  if !issue_email_token(&db,&id,&email,"verify",&env).await? {
+  if !matches!(issue_email_token(&db,&id,&email,"verify",&env).await,Ok(true)) {
    db.prepare("DELETE FROM email_tokens WHERE user_id=?1").bind(&[id.clone().into()])?.run().await?;
    db.prepare("DELETE FROM users WHERE id=?1").bind(&[id.into()])?.run().await?;
    return error("Verification email could not be sent; check email configuration",502)
@@ -97,7 +96,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let input:ForgotInput=req.json().await?;let email=input.email.trim().to_lowercase();let db=env.d1("DB")?;
   if let Some(user)=db.prepare("SELECT id,email FROM users WHERE email=?1 COLLATE NOCASE AND active=1 AND verified_at IS NOT NULL").bind(&[email.into()])?.first::<serde_json::Value>(None).await? {
    let uid=user["id"].as_str().unwrap_or("").to_string();let address=user["email"].as_str().unwrap_or("").to_string();
-   let _=issue_email_token(&db,&uid,&address,"reset",&env).await?;
+   let _=issue_email_token(&db,&uid,&address,"reset",&env).await;
   }
   return reply(&serde_json::json!({"ok":true,"message":"If the account exists, password recovery instructions have been sent."}),200)
  }
@@ -183,7 +182,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let id=Uuid::new_v4().to_string();let hash=password_hash(&input.password)?;
   db.prepare("INSERT INTO users(id,email,password_hash,role) VALUES(?1,?2,?3,?4)")
    .bind(&[id.clone().into(),email.clone().into(),hash.into(),input.role.into()])?.run().await?;
-  if !issue_email_token(&db,&id,&email,"verify",&env).await? {
+  if !matches!(issue_email_token(&db,&id,&email,"verify",&env).await,Ok(true)) {
    db.prepare("DELETE FROM email_tokens WHERE user_id=?1").bind(&[id.clone().into()])?.run().await?;
    db.prepare("DELETE FROM users WHERE id=?1").bind(&[id.into()])?.run().await?;
    return error("Verification email could not be sent; check email configuration",502)
