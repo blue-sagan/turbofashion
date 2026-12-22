@@ -1,10 +1,15 @@
 use serde::{Deserialize,Serialize};
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::password_hash::SaltString;
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use uuid::Uuid;
 use worker::*;
 #[derive(Clone,Serialize,Deserialize)] struct User{id:String,email:String,role:String}
+#[derive(Deserialize)] struct BootstrapInput{email:String,password:String}
+#[derive(Deserialize)] struct VerifyInput{token:String}
+#[derive(Deserialize)] struct ForgotInput{email:String}
+#[derive(Deserialize)] struct ResetInput{token:String,new_password:String}
 #[derive(Deserialize)] struct LoginInput{email:String,password:String}
 #[derive(Deserialize)] struct LoginRow{id:String,email:String,role:String,password_hash:String}
 #[derive(Deserialize)] struct ProductInput{name:String,category:String,sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,quantity:i64}
@@ -15,6 +20,32 @@ fn reply<T:Serialize>(v:&T,status:u16)->Result<Response>{Response::from_json(v)?
 fn error(s:&str,status:u16)->Result<Response>{reply(&serde_json::json!({"error":s}),status)}
 fn token_hash(token:&str)->String{hex::encode(Sha256::digest(token.as_bytes()))}
 fn jn(value:i64)->JsValue{JsValue::from_f64(value as f64)}
+fn password_hash(password:&str)->Result<String>{
+ let salt=SaltString::encode_b64(Uuid::new_v4().as_bytes()).map_err(|e|Error::RustError(e.to_string()))?;
+ Argon2::default().hash_password(password.as_bytes(),&salt).map(|h|h.to_string()).map_err(|e|Error::RustError(e.to_string()))
+}
+async fn send_email(env:&Env,to:&str,subject:&str,html:&str)->Result<bool>{
+ let key=env.secret("RESEND_API_KEY")?.to_string();
+ let from=env.var("EMAIL_FROM")?.to_string();
+ let body=serde_json::json!({"from":from,"to":[to],"subject":subject,"html":html}).to_string();
+ let headers=Headers::new();headers.set("Authorization",&format!("Bearer {}",key))?;headers.set("Content-Type","application/json")?;
+ let mut init=RequestInit::new();init.with_method(Method::Post).with_headers(headers).with_body(Some(JsValue::from_str(&body)));
+ let request=Request::new_with_init("https://api.resend.com/emails",&init)?;
+ let response=Fetch::Request(request).send().await?;
+ Ok((200..300).contains(&response.status()))
+}
+async fn issue_email_token(db:&D1Database,user_id:&str,email:&str,purpose:&str,env:&Env)->Result<bool>{
+ let raw=format!("{}{}",Uuid::new_v4().simple(),Uuid::new_v4().simple());
+ let hash=token_hash(&raw);let id=Uuid::new_v4().to_string();
+ db.prepare("INSERT INTO email_tokens(id,user_id,token_hash,purpose,expires_at) VALUES(?1,?2,?3,?4,datetime('now','+1 day'))")
+  .bind(&[id.into(),user_id.to_string().into(),hash.into(),purpose.to_string().into()])?.run().await?;
+ let base=env.var("PUBLIC_BASE_URL")?.to_string().trim_end_matches('/').to_string();
+ let action=if purpose=="verify"{"verify"}else{"reset-password"};
+ let url=format!("{}/app/{}?token={}",base,action,raw);
+ let subject=if purpose=="verify"{"Verify your TURBO FASHIONS account"}else{"Reset your TURBO FASHIONS password"};
+ let html=format!("<p>Use the secure link below. It expires in 24 hours and can only be used once.</p><p><a href=\"{}\">Continue securely</a></p><p>If you did not request this, ignore this email.</p>",url);
+ send_email(env,email,subject,&html).await
+}
 fn cookie(req:&Request)->Option<String>{req.headers().get("Cookie").ok().flatten()?.split(';').map(str::trim).find_map(|p|{let(k,v)=p.split_once('=')?;(k=="tf_session").then(||v.to_string())})}
 async fn auth(req:&Request,env:&Env)->Result<Option<User>>{
  let Some(token)=cookie(req) else{return Ok(None)};let hashed=token_hash(&token);
@@ -27,6 +58,63 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
  let path=req.path();let method=req.method();
  if path=="/api/health"{return reply(&serde_json::json!({"ok":true,"service":"turbo-fashions"}),200)}
  if !path.starts_with("/api/"){return Response::error("Not found",404)}
+ if path=="/api/auth/bootstrap" && method==Method::Post {
+  let supplied=req.headers().get("X-Bootstrap-Token")?.unwrap_or_default();
+  let expected=env.secret("BOOTSTRAP_TOKEN")?.to_string();
+  if expected.len()<32||supplied!=expected{return error("Invalid bootstrap authorization",403)}
+  let db=env.d1("DB")?;
+  let count=db.prepare("SELECT count(*) AS count FROM users").first::<serde_json::Value>(None).await?.unwrap_or_default();
+  if count["count"].as_i64().unwrap_or(0)>0{return error("Initial administrator is already configured",409)}
+  let input:BootstrapInput=req.json().await?;
+  let email=input.email.trim().to_lowercase();
+  if !email.contains('@')||input.password.len()<12||input.password.len()>128{return error("Use a valid email and a password of at least 12 characters",400)}
+  let id=Uuid::new_v4().to_string();let hash=password_hash(&input.password)?;
+  db.prepare("INSERT INTO users(id,email,password_hash,role) VALUES(?1,?2,?3,'admin')")
+   .bind(&[id.clone().into(),email.clone().into(),hash.into()])?.run().await?;
+  if !issue_email_token(&db,&id,&email,"verify",&env).await? {
+   db.prepare("DELETE FROM email_tokens WHERE user_id=?1").bind(&[id.clone().into()])?.run().await?;
+   db.prepare("DELETE FROM users WHERE id=?1").bind(&[id.into()])?.run().await?;
+   return error("Verification email could not be sent; check email configuration",502)
+  }
+  return reply(&serde_json::json!({"ok":true,"message":"Administrator created. Check your email to verify the account."}),201)
+ }
+ if path=="/api/auth/verify" && method==Method::Post {
+  let input:VerifyInput=req.json().await?;let hash=token_hash(&input.token);
+  let db=env.d1("DB")?;
+  let token=db.prepare("SELECT id,user_id FROM email_tokens WHERE token_hash=?1 AND purpose='verify' AND consumed_at IS NULL AND expires_at>datetime('now')")
+   .bind(&[hash.into()])?.first::<serde_json::Value>(None).await?;
+  let Some(token)=token else{return error("Verification link is invalid or expired",400)};
+  let uid=token["user_id"].as_str().unwrap_or("").to_string();let tid=token["id"].as_str().unwrap_or("").to_string();
+  db.batch(vec![
+   db.prepare("UPDATE users SET verified_at=CURRENT_TIMESTAMP WHERE id=?1").bind(&[uid.into()])?,
+   db.prepare("UPDATE email_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE id=?1").bind(&[tid.into()])?
+  ]).await?;
+  return reply(&serde_json::json!({"ok":true,"message":"Email verified. You can now sign in."}),200)
+ }
+ if path=="/api/auth/forgot-password" && method==Method::Post {
+  let input:ForgotInput=req.json().await?;let email=input.email.trim().to_lowercase();let db=env.d1("DB")?;
+  if let Some(user)=db.prepare("SELECT id,email FROM users WHERE email=?1 COLLATE NOCASE AND active=1 AND verified_at IS NOT NULL").bind(&[email.into()])?.first::<serde_json::Value>(None).await? {
+   let uid=user["id"].as_str().unwrap_or("").to_string();let address=user["email"].as_str().unwrap_or("").to_string();
+   let _=issue_email_token(&db,&uid,&address,"reset",&env).await?;
+  }
+  return reply(&serde_json::json!({"ok":true,"message":"If the account exists, password recovery instructions have been sent."}),200)
+ }
+ if path=="/api/auth/reset-password" && method==Method::Post {
+  let input:ResetInput=req.json().await?;
+  if input.new_password.len()<12||input.new_password.len()>128{return error("Password must be at least 12 characters",400)}
+  let hash=token_hash(&input.token);let db=env.d1("DB")?;
+  let token=db.prepare("SELECT id,user_id FROM email_tokens WHERE token_hash=?1 AND purpose='reset' AND consumed_at IS NULL AND expires_at>datetime('now')")
+   .bind(&[hash.into()])?.first::<serde_json::Value>(None).await?;
+  let Some(token)=token else{return error("Password reset link is invalid or expired",400)};
+  let uid=token["user_id"].as_str().unwrap_or("").to_string();let tid=token["id"].as_str().unwrap_or("").to_string();
+  let password=password_hash(&input.new_password)?;
+  db.batch(vec![
+   db.prepare("UPDATE users SET password_hash=?1 WHERE id=?2").bind(&[password.into(),uid.clone().into()])?,
+   db.prepare("UPDATE email_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE id=?1").bind(&[tid.into()])?,
+   db.prepare("DELETE FROM sessions WHERE user_id=?1").bind(&[uid.into()])?
+  ]).await?;
+  return reply(&serde_json::json!({"ok":true,"message":"Password reset. Sign in with your new password."}),200)
+ }
  if path=="/api/auth/login" && method==Method::Post {
   let input:LoginInput=req.json().await?;
   if input.email.trim().is_empty() || input.password.is_empty() || input.password.len()>256 {return error("Invalid email or password",401)}
