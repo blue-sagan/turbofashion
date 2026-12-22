@@ -48,6 +48,7 @@ async fn issue_email_token(db:&D1Database,user_id:&str,email:&str,purpose:&str,e
  let html=format!("<p>Use the secure link below. It expires in 24 hours and can only be used once.</p><p><a href=\"{}\">Continue securely</a></p><p>If you did not request this, ignore this email.</p>",url);
  send_email(env,email,subject,&html).await
 }
+fn same_origin(req:&Request)->bool{let Ok(url)=req.url() else{return false};let expected=format!("{}://{}",url.scheme(),url.host_str().unwrap_or(""));req.headers().get("Origin").ok().flatten().as_deref()==Some(expected.as_str())}
 fn cookie(req:&Request)->Option<String>{req.headers().get("Cookie").ok().flatten()?.split(';').map(str::trim).find_map(|p|{let(k,v)=p.split_once('=')?;(k=="tf_session").then(||v.to_string())})}
 async fn auth(req:&Request,env:&Env)->Result<Option<User>>{
  let Some(token)=cookie(req) else{return Ok(None)};let hashed=token_hash(&token);
@@ -58,6 +59,7 @@ async fn auth(req:&Request,env:&Env)->Result<Option<User>>{
 #[event(fetch)]
 pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
  let path=req.path();let method=req.method();
+ if method==Method::Post||method==Method::Patch {if !same_origin(&req){return error("Cross-origin request rejected",403)}}
  if path=="/api/health"{return reply(&serde_json::json!({"ok":true,"service":"turbo-fashions"}),200)}
  if !path.starts_with("/api/"){return Response::error("Not found",404)}
  if path=="/api/auth/bootstrap" && method==Method::Post {
