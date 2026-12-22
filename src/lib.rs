@@ -301,7 +301,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   return error("AI provider is not configured yet. Store records remain protected.",503)
  }
  if path=="/api/products"&&method==Method::Get{
-  let r=db.prepare("SELECT p.id product_id,p.name,v.id variant_id,v.sku,v.size,v.colour,v.price_minor,v.quantity,v.low_stock_threshold,v.active,CASE WHEN p.image_key IS NULL THEN NULL ELSE '/api/images/'||p.image_key END AS image_url FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.active=1 AND v.active=1 ORDER BY p.name").all().await?;
+  let r=db.prepare("SELECT p.id product_id,p.name,p.description,c.name category_name,v.id variant_id,v.sku,v.size,v.colour,v.price_minor,v.quantity,v.low_stock_threshold,v.active,CASE WHEN p.image_key IS NULL THEN NULL ELSE '/api/images/'||p.image_key END AS image_url FROM products p JOIN product_variants v ON v.product_id=p.id LEFT JOIN categories c ON c.id=p.category_id WHERE p.active=1 AND v.active=1 ORDER BY p.name").all().await?;
   return reply(&serde_json::json!({"products":r.results}),200)
  }
  if path=="/api/sales"&&method==Method::Get{
