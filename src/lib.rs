@@ -318,6 +318,21 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let best=db.prepare(best_sql).all().await?;
   return reply(&serde_json::json!({"period":period,"sales_count":summary["sales_count"],"revenue_minor":summary["revenue_minor"],"discount_minor":summary["discount_minor"],"units_sold":summary["units_sold"],"best_sellers":best.results::<serde_json::Value>()?}),200)
  }
+ if path=="/api/reports/inventory" && method==Method::Get {
+  if user.role!="admin"{return error("Administrator permission required",403)}
+  let url=req.url()?;
+  let period=url.query_pairs().find(|(key,_)|key=="period").map(|(_,value)|value.to_string()).unwrap_or_else(||"day".to_string());
+  let filter=match period.as_str(){
+   "week"=>"strftime('%Y-%W',created_at)=strftime('%Y-%W','now')",
+   "month"=>"strftime('%Y-%m',created_at)=strftime('%Y-%m','now')",
+   _=>"date(created_at)=date('now')"
+  };
+  let summary_sql=format!("SELECT count(*) AS movement_count,COALESCE(sum(CASE WHEN quantity_delta>0 THEN quantity_delta ELSE 0 END),0) AS intake_units,COALESCE(sum(CASE WHEN quantity_delta<0 THEN -quantity_delta ELSE 0 END),0) AS outtake_units FROM inventory_movements WHERE {}",filter);
+  let summary=db.prepare(summary_sql).first::<serde_json::Value>(None).await?.unwrap_or_default();
+  let movement_sql=format!("SELECT p.name AS product_name,v.sku,m.quantity_delta,m.reason,m.created_at,u.email AS actor_email FROM inventory_movements m JOIN product_variants v ON v.id=m.variant_id JOIN products p ON p.id=v.product_id JOIN users u ON u.id=m.actor_id WHERE {} ORDER BY m.created_at DESC LIMIT 200",filter);
+  let movements=db.prepare(movement_sql).all().await?;
+  return reply(&serde_json::json!({"period":period,"movement_count":summary["movement_count"],"intake_units":summary["intake_units"],"outtake_units":summary["outtake_units"],"movements":movements.results::<serde_json::Value>()?}),200)
+ }
  if path=="/api/ai/ask" && method==Method::Post {
   let body:serde_json::Value=req.json().await?;
   let question=body["question"].as_str().unwrap_or("").trim();
