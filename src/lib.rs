@@ -14,8 +14,9 @@ use worker::*;
 #[derive(Deserialize)] struct LoginInput{email:String,password:String}
 #[derive(Deserialize)] struct LoginRow{id:String,email:String,role:String,password_hash:String}
 #[derive(Deserialize)] struct ProductInput{name:String,category:String,sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,quantity:i64}
+#[derive(Deserialize)] struct ProductEdit{variant_id:String,name:String,category:String,sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,description:Option<String>}
 #[derive(Deserialize)] struct Movement{variant_id:String,quantity_delta:i64,reason:String}
-#[derive(Deserialize)] struct Sale{ idempotency_key:String,payment_method:String,discount_minor:i64,items:Vec<Line> }
+#[derive(Deserialize)] struct Sale{ idempotency_key:String,payment_method:String,discount_minor:i64,customer_name:Option<String>,customer_email:Option<String>,customer_phone:Option<String>,items:Vec<Line> }
 #[derive(Deserialize)] struct Line{variant_id:String,quantity:i64}
 fn reply<T:Serialize>(v:&T,status:u16)->Result<Response>{Response::from_json(v)?.with_status(status)}
 fn error(s:&str,status:u16)->Result<Response>{reply(&serde_json::json!({"error":s}),status)}
@@ -160,7 +161,11 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   }
   if s.discount_minor>subtotal{return error("Discount exceeds subtotal",400)}
   let id=Uuid::new_v4().to_string();let receipt=format!("TF-{}",Uuid::new_v4().simple());let total=subtotal-s.discount_minor;
-  let mut batch=vec![db.prepare("INSERT INTO sales(id,receipt_number,idempotency_key,staff_id,subtotal_minor,discount_minor,total_minor,payment_method) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)").bind(&[id.clone().into(),receipt.clone().into(),s.idempotency_key.clone().into(),user.id.clone().into(),jn(subtotal),jn(s.discount_minor),jn(total),s.payment_method.into()])?];
+  let customer_id=if s.customer_name.as_deref().unwrap_or("").trim().is_empty(){None}else{Some(Uuid::new_v4().to_string())};
+  let mut batch=Vec::new();
+  if let Some(cid)=customer_id.as_ref(){batch.push(db.prepare("INSERT INTO customers(id,name,email,phone) VALUES(?1,?2,?3,?4)").bind(&[cid.clone().into(),s.customer_name.clone().unwrap_or_default().into(),s.customer_email.clone().unwrap_or_default().into(),s.customer_phone.clone().unwrap_or_default().into()])?);}
+  let customer_value=customer_id.as_ref().map(|v|JsValue::from_str(v)).unwrap_or(JsValue::NULL);
+  batch.push(db.prepare("INSERT INTO sales(id,receipt_number,idempotency_key,customer_id,staff_id,subtotal_minor,discount_minor,total_minor,payment_method) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)").bind(&[id.clone().into(),receipt.clone().into(),s.idempotency_key.clone().into(),customer_value,user.id.clone().into(),jn(subtotal),jn(s.discount_minor),jn(total),s.payment_method.into()])?);
   for (v,qty,price,amount) in rows{
    let item=Uuid::new_v4().to_string();
    batch.push(db.prepare("INSERT INTO sale_items(id,sale_id,variant_id,product_name,sku,size,colour,quantity,unit_price_minor,discount_minor,line_total_minor) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10)")
@@ -188,6 +193,22 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
    return error("Verification email could not be sent; check email configuration",502)
   }
   return reply(&serde_json::json!({"ok":true,"message":"User created. Verification email sent."}),201)
+ }
+ if path.starts_with("/api/products/") && method==Method::Patch && !path.ends_with("/image") {
+  if user.role!="admin"{return error("Administrator permission required",403)}
+  let product_id=path.split('/').nth(3).unwrap_or("");
+  if product_id.is_empty(){return error("Product not found",404)}
+  let p:ProductEdit=req.json().await?;
+  if p.name.trim().is_empty()||p.category.trim().is_empty()||p.sku.trim().is_empty()||p.price_minor<0{return error("Invalid product details",400)}
+  let statements=vec![
+   db.prepare("INSERT INTO categories(id,name) VALUES(?1,?2) ON CONFLICT(name) DO NOTHING").bind(&[Uuid::new_v4().to_string().into(),p.category.trim().to_string().into()])?,
+   db.prepare("UPDATE products SET name=?1,category_id=(SELECT id FROM categories WHERE name=?2),description=?3,updated_at=CURRENT_TIMESTAMP WHERE id=?4")
+    .bind(&[p.name.trim().to_string().into(),p.category.trim().to_string().into(),p.description.unwrap_or_default().into(),product_id.to_string().into()])?,
+   db.prepare("UPDATE product_variants SET sku=?1,size=?2,colour=?3,price_minor=?4 WHERE id=?5 AND product_id=?6")
+    .bind(&[p.sku.trim().to_string().into(),p.size.unwrap_or_default().into(),p.colour.unwrap_or_default().into(),jn(p.price_minor),p.variant_id.into(),product_id.to_string().into()])?
+  ];
+  db.batch(statements).await?;
+  return reply(&serde_json::json!({"ok":true}),200)
  }
  if path=="/api/dashboard"&&method==Method::Get {
   let sales=db.prepare("SELECT count(*) AS sales_count,COALESCE(sum(total_minor),0) AS revenue_minor FROM sales WHERE created_at>=datetime('now','+3 hours','start of day','-3 hours') AND created_at<datetime('now','+3 hours','start of day','+1 day','-3 hours')").first::<serde_json::Value>(None).await?.unwrap_or_default();
@@ -282,7 +303,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   return reply(&serde_json::json!({"products":r.results}),200)
  }
  if path=="/api/sales"&&method==Method::Get{
-  let r=db.prepare("SELECT s.id,s.receipt_number,s.total_minor,s.payment_method,s.created_at,u.email staff_email FROM sales s JOIN users u ON u.id=s.staff_id ORDER BY s.created_at DESC LIMIT 100").all().await?;
+  let r=db.prepare("SELECT s.id,s.receipt_number,s.total_minor,s.payment_method,s.created_at,u.email staff_email,c.name customer_name FROM sales s JOIN users u ON u.id=s.staff_id LEFT JOIN customers c ON c.id=s.customer_id ORDER BY s.created_at DESC LIMIT 100").all().await?;
   return reply(&serde_json::json!({"sales":r.results}),200)
  }
  if path=="/api/auth/logout"&&method==Method::Post{
