@@ -27,3 +27,6 @@ Use `/app/setup.html` once to create the first administrator. The account remain
 
 ## AI configuration
 The assistant sends only fixed, permission-appropriate D1 query results to the configured model. It never receives database access or credentials. Set Worker variables `AI_PROVIDER=workers_ai`, `CF_ACCOUNT_ID`, `AI_MODEL`, and optionally `AI_GATEWAY_ID=default`; set secret `AI_API_KEY` to a Cloudflare API token authorized for Workers AI. For an OpenAI-compatible alternative, set `AI_PROVIDER` to a non-Workers-AI provider, `AI_PROVIDER_URL` to its chat-completions endpoint, `AI_MODEL` to its model name, and `AI_API_KEY` to its server-side key. The provider key is never sent to the browser.
+
+## Store receipt identity
+Set Worker variables `STORE_NAME` (defaults to TURBO FASHIONS), `STORE_ADDRESS`, `STORE_PHONE` and `STORE_EMAIL` to print the store's actual details on customer receipts. Do not invent or display unverified business contact details.
