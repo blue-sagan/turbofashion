@@ -137,7 +137,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let password=password_hash(&input.new_password)?;
   db.batch(vec![
    db.prepare("UPDATE users SET password_hash=?1 WHERE id=?2").bind(&[password.into(),uid.clone().into()])?,
-   db.prepare("UPDATE email_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE id=?1").bind(&[tid.into()])?,
+   db.prepare("UPDATE email_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE user_id=?1 AND purpose='reset' AND consumed_at IS NULL").bind(&[uid.clone().into()])?,
    db.prepare("DELETE FROM sessions WHERE user_id=?1").bind(&[uid.into()])?
   ]).await?;
   return reply(&serde_json::json!({"ok":true,"message":"Password reset. Sign in with your new password."}),200)
