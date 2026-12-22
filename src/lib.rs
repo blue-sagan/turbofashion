@@ -13,7 +13,7 @@ use worker::*;
 #[derive(Deserialize)] struct ResetInput{token:String,new_password:String}
 #[derive(Deserialize)] struct LoginInput{email:String,password:String}
 #[derive(Deserialize)] struct LoginRow{id:String,email:String,role:String,password_hash:String}
-#[derive(Deserialize)] struct ProductInput{name:String,category:String,sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,quantity:i64}
+#[derive(Deserialize)] struct ProductInput{name:String,category:String,sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,quantity:i64,description:Option<String>}
 #[derive(Deserialize)] struct ProductEdit{variant_id:String,name:String,category:String,sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,description:Option<String>}
 #[derive(Deserialize)] struct Movement{variant_id:String,quantity_delta:i64,reason:String}
 #[derive(Deserialize)] struct Sale{ idempotency_key:String,payment_method:String,discount_minor:i64,customer_name:Option<String>,customer_email:Option<String>,customer_phone:Option<String>,items:Vec<Line> }
@@ -249,7 +249,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let category_id=Uuid::new_v4().to_string();let product_id=Uuid::new_v4().to_string();let variant_id=Uuid::new_v4().to_string();
   let mut statements=vec![
    db.prepare("INSERT INTO categories(id,name) VALUES(?1,?2) ON CONFLICT(name) DO NOTHING").bind(&[category_id.clone().into(),p.category.trim().to_string().into()])?,
-   db.prepare("INSERT INTO products(id,category_id,name) VALUES(?1,(SELECT id FROM categories WHERE name=?2),?3)").bind(&[product_id.clone().into(),p.category.trim().to_string().into(),p.name.trim().to_string().into()])?,
+   db.prepare("INSERT INTO products(id,category_id,name,description) VALUES(?1,(SELECT id FROM categories WHERE name=?2),?3,?4)").bind(&[product_id.clone().into(),p.category.trim().to_string().into(),p.name.trim().to_string().into(),p.description.unwrap_or_default().into()])?,
    db.prepare("INSERT INTO product_variants(id,product_id,sku,size,colour,price_minor,quantity) VALUES(?1,?2,?3,?4,?5,?6,0)").bind(&[variant_id.clone().into(),product_id.clone().into(),p.sku.trim().to_string().into(),p.size.unwrap_or_default().into(),p.colour.unwrap_or_default().into(),jn(p.price_minor)])?
   ];
   if p.quantity>0 {statements.push(db.prepare("INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,actor_id,reference_type) VALUES(?1,?2,?3,'Opening stock',?4,'product_creation')").bind(&[Uuid::new_v4().to_string().into(),variant_id.clone().into(),jn(p.quantity),user.id.clone().into()])?);}
