@@ -114,7 +114,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let uid=token["user_id"].as_str().unwrap_or("").to_string();let tid=token["id"].as_str().unwrap_or("").to_string();
   db.batch(vec![
    db.prepare("UPDATE users SET verified_at=CURRENT_TIMESTAMP WHERE id=?1").bind(&[uid.into()])?,
-   db.prepare("UPDATE email_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE id=?1").bind(&[tid.into()])?
+   db.prepare("UPDATE email_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE user_id=?1 AND purpose='reset' AND consumed_at IS NULL").bind(&[uid.clone().into()])?
   ]).await?;
   return reply(&serde_json::json!({"ok":true,"message":"Email verified. You can now sign in."}),200)
  }
@@ -304,6 +304,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   return reply(&serde_json::json!({"receipt":{"sale":sale,"items":items.results}}),200)
  }
  if path=="/api/reports/sales" && method==Method::Get {
+  if user.role!="admin"{return error("Administrator permission required",403)}
   let url=req.url()?;
   let period=url.search_params().get("period").unwrap_or_else(||"day".to_string());
   let filter=match period.as_str(){
