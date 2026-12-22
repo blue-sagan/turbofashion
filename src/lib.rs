@@ -48,7 +48,7 @@ async fn issue_email_token(db:&D1Database,user_id:&str,email:&str,purpose:&str,e
  let html=format!("<p>Use the secure link below. It expires in 24 hours and can only be used once.</p><p><a href=\"{}\">Continue securely</a></p><p>If you did not request this, ignore this email.</p>",url);
  send_email(env,email,subject,&html).await
 }
-fn same_origin(req:&Request)->bool{let Ok(url)=req.url() else{return false};let expected=format!("{}://{}",url.scheme(),url.host_str().unwrap_or(""));req.headers().get("Origin").ok().flatten().as_deref()==Some(expected.as_str())}
+fn same_origin(req:&Request)->bool{let Ok(url)=req.url() else{return false};let port=url.port().map(|p|format!(":{}",p)).unwrap_or_default();let expected=format!("{}://{}{}",url.scheme(),url.host_str().unwrap_or(""),port);req.headers().get("Origin").ok().flatten().as_deref()==Some(expected.as_str())}
 async fn ai_answer(env:&Env,question:&str,context:&str)->Result<Option<String>>{
  let Ok(api_key)=env.secret("AI_API_KEY") else{return Ok(None)};
  let Ok(model)=env.var("AI_MODEL") else{return Ok(None)};
