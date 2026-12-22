@@ -68,7 +68,7 @@ async fn ai_answer(env:&Env,question:&str,context:&str)->Result<Option<String>>{
  let mut init=RequestInit::new();init.with_method(Method::Post).with_headers(headers).with_body(Some(JsValue::from_str(&body)));
  let request=Request::new_with_init(&url,&init)?;
  let mut response=Fetch::Request(request).send().await?;
- if !(200..300).contains(&response.status()){return Ok(None)}
+ if !(200..300).contains(&response.status_code()){return Ok(None)}
  let data=response.json::<serde_json::Value>().await?;
  Ok(data["choices"][0]["message"]["content"].as_str().map(str::to_owned))
 }
@@ -113,8 +113,8 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let Some(token)=token else{return error("Verification link is invalid or expired",400)};
   let uid=token["user_id"].as_str().unwrap_or("").to_string();let tid=token["id"].as_str().unwrap_or("").to_string();
   db.batch(vec![
-   db.prepare("UPDATE users SET verified_at=CURRENT_TIMESTAMP WHERE id=?1").bind(&[uid.into()])?,
-   db.prepare("UPDATE email_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE user_id=?1 AND purpose='reset' AND consumed_at IS NULL").bind(&[uid.clone().into()])?
+   db.prepare("UPDATE users SET verified_at=CURRENT_TIMESTAMP WHERE id=?1").bind(&[uid.clone().into()])?,
+   db.prepare("UPDATE email_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE id=?1").bind(&[tid.into()])?
   ]).await?;
   return reply(&serde_json::json!({"ok":true,"message":"Email verified. You can now sign in."}),200)
  }
