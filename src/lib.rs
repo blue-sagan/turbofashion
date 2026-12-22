@@ -106,12 +106,45 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   db.batch(statements).await?;
   return reply(&serde_json::json!({"product_id":product_id,"variant_id":variant_id}),201)
  }
+ if path.starts_with("/api/products/") && path.ends_with("/image") && method==Method::Post {
+  if user.role!="admin"{return error("Administrator permission required",403)}
+  let product_id=path.split('/').nth(3).unwrap_or("");
+  if product_id.is_empty(){return error("Product not found",404)}
+  let form=req.form_data().await?;
+  let Some(FormEntry::File(file))=form.get("image") else{return error("Choose an image file",400)};
+  let bytes=file.bytes().await?;
+  if bytes.is_empty()||bytes.len()>5*1024*1024{return error("Image must be between 1 byte and 5 MB",400)}
+  let (ext,mime)=if bytes.starts_with(&[0xff,0xd8,0xff]){("jpg","image/jpeg")}
+   else if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){("png","image/png")}
+   else if bytes.len()>12 && &bytes[0..4]==b"RIFF" && &bytes[8..12]==b"WEBP"{("webp","image/webp")}
+   else{return error("Only valid JPEG, PNG and WebP images are accepted",415)};
+  let key=format!("products/{}/{}.{}",product_id,Uuid::new_v4(),ext);
+  let bucket=env.bucket("PRODUCT_IMAGES")?;
+  bucket.put(key.clone(),bytes).execute().await?;
+  db.prepare("UPDATE products SET image_key=?1,updated_at=CURRENT_TIMESTAMP WHERE id=?2")
+   .bind(&[key.clone().into(),product_id.to_string().into()])?.run().await?;
+  return reply(&serde_json::json!({"image_key":key,"image_url":format!("/api/images/{}",key),"content_type":mime}),200)
+ }
+ if path.starts_with("/api/images/") && method==Method::Get {
+  let key=path.trim_start_matches("/api/images/");
+  if key.is_empty()||key.len()>220||!key.chars().all(|ch|ch.is_ascii_alphanumeric()||"/.-_".contains(ch)){return error("Invalid image key",400)}
+  let bucket=env.bucket("PRODUCT_IMAGES")?;
+  let Some(object)=bucket.get(key.to_string()).execute().await? else{return error("Image not found",404)};
+  let Some(body)=object.body() else{return error("Image body unavailable",404)};
+  let bytes=body.bytes().await?;
+  let mime=if key.ends_with(".jpg"){ "image/jpeg" } else if key.ends_with(".png"){ "image/png" } else if key.ends_with(".webp"){ "image/webp" } else { "application/octet-stream" };
+  let mut response=Response::from_bytes(bytes)?;
+  response.headers_mut().set("Content-Type",mime)?;
+  response.headers_mut().set("Cache-Control","private, max-age=3600")?;
+  response.headers_mut().set("X-Content-Type-Options","nosniff")?;
+  return Ok(response)
+ }
  if path=="/api/inventory/movements"&&method==Method::Get {
   let r=db.prepare("SELECT m.id,m.quantity_delta,m.reason,m.created_at,p.name AS product_name FROM inventory_movements m JOIN product_variants v ON v.id=m.variant_id JOIN products p ON p.id=v.product_id ORDER BY m.created_at DESC LIMIT 100").all().await?;
   return reply(&serde_json::json!({"movements":r.results}),200)
  }
  if path=="/api/products"&&method==Method::Get{
-  let r=db.prepare("SELECT p.id product_id,p.name,v.id variant_id,v.sku,v.size,v.colour,v.price_minor,v.quantity,v.low_stock_threshold,v.active,p.image_key FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.active=1 AND v.active=1 ORDER BY p.name").all().await?;
+  let r=db.prepare("SELECT p.id product_id,p.name,v.id variant_id,v.sku,v.size,v.colour,v.price_minor,v.quantity,v.low_stock_threshold,v.active,CASE WHEN p.image_key IS NULL THEN NULL ELSE '/api/images/'||p.image_key END AS image_url FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.active=1 AND v.active=1 ORDER BY p.name").all().await?;
   return reply(&serde_json::json!({"products":r.results}),200)
  }
  if path=="/api/sales"&&method==Method::Get{
