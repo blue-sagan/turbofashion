@@ -1,0 +1,23 @@
+name: Validate TURBO FASHIONS
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Run browser-shell tests
+        run: node --test tests/*.test.mjs
+      - name: Install worker-build
+        run: cargo install worker-build --locked
+      - name: Compile Rust Worker
+        run: worker-build --release
