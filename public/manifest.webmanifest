@@ -1,19 +1,19 @@
 {
   "id": "/",
-  "name": "TURBO FASHIONS",
-  "short_name": "Turbo",
-  "description": "TURBO FASHIONS store and operations",
+  "name": "TURBO FASHIONS — Fashion & Footwear",
+  "short_name": "Turbo Fashions",
+  "description": "Discover curated fashion and footwear at TURBO FASHIONS. Manage your store, products, inventory and sales.",
   "start_url": "/app/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f4f7fa",
+  "background_color": "#ffffff",
   "theme_color": "#202830",
   "icons": [
     {
-      "src": "/icons/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "src": "/images/turbo-fashions-logo.webp",
+      "sizes": "384x384",
+      "type": "image/webp",
+      "purpose": "any"
     }
   ]
 }
