@@ -1,38 +1,17 @@
-# Turbo Fashions
+# TURBO FASHIONS
+Rust Cloudflare Worker backend, D1 inventory and sales database, R2 product image bucket, HTML/CSS/JavaScript storefront and private operations interface.
 
-Responsive fashion storefront landing page built with semantic HTML, CSS and vanilla JavaScript.
+## Brand colours
+Ink #18212F; sky blue #39A9E8; lime #A8E833; white #FFFFFF. The prohibited navy colour is not used.
 
-## Brand palette
-- Navy: #101D38
-- Sky blue: #39A9E8
-- Lime green: #A8E833
-- White: #FFFFFF
+## PWA
+The root manifest installs the storefront shell. The service worker caches only same-origin static GET shell assets. API requests are never cached.
 
-## Preview locally
-Open `index.html` in a browser, or run a static server from the repository root:
+## Local build
+Install Rust, wasm32-unknown-unknown, worker-build and Wrangler. Apply migrations from migrations/ and run the Worker locally.
 
-```bash
-python -m http.server 8000
-```
+## Manual deployment
+Build and validate locally, apply the migration to the dedicated D1 database, configure required Worker secrets, then deploy manually. GitHub auto-deployment must remain disabled.
 
-Then visit http://localhost:8000.
-
-## Manual Cloudflare Pages deployment
-This is a static site; no build command is required.
-
-1. In Cloudflare, open Workers & Pages and create a Pages project using Direct Upload.
-2. Upload the contents of this repository, with `index.html` at the project root.
-3. Add the client's domain after confirming domain ownership and DNS access.
-
-## Current scope
-- Responsive landing page, collections, featured product cards and mobile navigation.
-- Product category filters work.
-- Demo shopping bag persists in the visitor's browser.
-- No live checkout, inventory, order management, shipping, contact channel or newsletter provider is connected yet. The cart is a front-end demonstration only; connect the client's chosen commerce and payment services before accepting orders.
-
-## Smoke tests
-With Node.js 18 or later, run:
-
-```bash
-node --test tests/landing.test.mjs
-```
+## Important status
+The current commit establishes the schema, inventory ledger triggers, atomic sale backend foundation, storefront PWA and operations UI scaffold. Email/password enrollment, verification and recovery, complete dashboard/report/receipt endpoints, R2 upload, AI provider integration and end-to-end verification remain incomplete. Do not onboard staff or treat the application as production-ready until those paths are implemented and tested. Never commit secrets; this repository is public.

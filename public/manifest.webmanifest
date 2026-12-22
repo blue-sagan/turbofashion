@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "TURBO FASHIONS",
+  "short_name": "Turbo",
+  "description": "TURBO FASHIONS store and operations",
+  "start_url": "/app/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f7fa",
+  "theme_color": "#18212f",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

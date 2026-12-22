@@ -1,0 +1,17 @@
+name="turbo-fashions"
+main="build/worker/shim.mjs"
+compatibility_date="2026-12-22"
+workers_dev=true
+[build]
+command="worker-build --release"
+[assets]
+directory="./public"
+binding="ASSETS"
+[[d1_databases]]
+binding="DB"
+database_name="turbofashions-db"
+database_id="eb64d1b4-c36d-496c-bcd0-7238124829e9"
+migrations_dir="migrations"
+[[r2_buckets]]
+binding="PRODUCT_IMAGES"
+bucket_name="turbofashions-products"
