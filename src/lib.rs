@@ -49,6 +49,29 @@ async fn issue_email_token(db:&D1Database,user_id:&str,email:&str,purpose:&str,e
  send_email(env,email,subject,&html).await
 }
 fn same_origin(req:&Request)->bool{let Ok(url)=req.url() else{return false};let expected=format!("{}://{}",url.scheme(),url.host_str().unwrap_or(""));req.headers().get("Origin").ok().flatten().as_deref()==Some(expected.as_str())}
+async fn ai_answer(env:&Env,question:&str,context:&str)->Result<Option<String>>{
+ let Ok(api_key)=env.secret("AI_API_KEY") else{return Ok(None)};
+ let Ok(model)=env.var("AI_MODEL") else{return Ok(None)};
+ let provider=env.var("AI_PROVIDER").map(|v|v.to_string()).unwrap_or_else(|_|"workers_ai".to_string());
+ let (url,gateway)=if provider=="workers_ai"{
+  let Ok(account)=env.var("CF_ACCOUNT_ID") else{return Ok(None)};
+  let gateway=env.var("AI_GATEWAY_ID").map(|v|v.to_string()).unwrap_or_else(|_|"default".to_string());
+  (format!("https://api.cloudflare.com/client/v4/accounts/{}/ai/v1/chat/completions",account.to_string()),Some(gateway))
+ }else{
+  let Ok(url)=env.var("AI_PROVIDER_URL") else{return Ok(None)};
+  (url.to_string(),None)
+ };
+ let system=format!("You are the TURBO FASHIONS store assistant. Answer only from the supplied store context. Do not invent stock, sales, prices, dates, or customer facts. If the context does not contain an answer, say so. Respect the user's permissions. Store context JSON: {}",context);
+ let body=serde_json::json!({"model":model.to_string(),"messages":[{"role":"system","content":system},{"role":"user","content":question}],"temperature":0.2,"max_tokens":600,"stream":false}).to_string();
+ let headers=Headers::new();headers.set("Authorization",&format!("Bearer {}",api_key.to_string()))?;headers.set("Content-Type","application/json")?;
+ if let Some(gateway_id)=gateway{headers.set("cf-aig-gateway-id",&gateway_id)?}
+ let mut init=RequestInit::new();init.with_method(Method::Post).with_headers(headers).with_body(Some(JsValue::from_str(&body)));
+ let request=Request::new_with_init(&url,&init)?;
+ let mut response=Fetch::Request(request).send().await?;
+ if !(200..300).contains(&response.status()){return Ok(None)}
+ let data=response.json::<serde_json::Value>().await?;
+ Ok(data["choices"][0]["message"]["content"].as_str().map(str::to_owned))
+}
 fn cookie(req:&Request)->Option<String>{req.headers().get("Cookie").ok().flatten()?.split(';').map(str::trim).find_map(|p|{let(k,v)=p.split_once('=')?;(k=="tf_session").then(||v.to_string())})}
 async fn auth(req:&Request,env:&Env)->Result<Option<User>>{
  let Some(token)=cookie(req) else{return Ok(None)};let hashed=token_hash(&token);
@@ -298,7 +321,12 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let body:serde_json::Value=req.json().await?;
   let question=body["question"].as_str().unwrap_or("").trim();
   if question.is_empty()||question.len()>1000{return error("Enter a question up to 1,000 characters",400)}
-  return error("AI provider is not configured yet. Store records remain protected.",503)
+  let dashboard=db.prepare("SELECT (SELECT count(*) FROM sales WHERE date(created_at,'+3 hours')=date('now','+3 hours')) AS sales_today,(SELECT COALESCE(sum(total_minor),0) FROM sales WHERE date(created_at,'+3 hours')=date('now','+3 hours')) AS revenue_today_minor,(SELECT COALESCE(sum(quantity),0) FROM product_variants WHERE active=1) AS total_units,(SELECT count(*) FROM product_variants WHERE active=1 AND quantity<=low_stock_threshold) AS low_stock_variants").first::<serde_json::Value>(None).await?.unwrap_or_default();
+  let low=db.prepare("SELECT p.name,v.sku,v.size,v.colour,v.quantity,v.low_stock_threshold FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND v.quantity<=v.low_stock_threshold ORDER BY v.quantity ASC LIMIT 25").all().await?;
+  let best=db.prepare("SELECT si.product_name,sum(si.quantity) AS units_sold,sum(si.line_total_minor) AS revenue_minor FROM sale_items si JOIN sales s ON s.id=si.sale_id WHERE s.created_at>=datetime('now','-30 days') GROUP BY si.product_name ORDER BY units_sold DESC LIMIT 10").all().await?;
+  let movements=db.prepare("SELECT p.name,m.quantity_delta,m.reason,m.created_at FROM inventory_movements m JOIN product_variants v ON v.id=m.variant_id JOIN products p ON p.id=v.product_id ORDER BY m.created_at DESC LIMIT 10").all().await?;
+  let context=serde_json::json!({"dashboard":dashboard,"low_stock":low.results,"best_sellers_last_30_days":best.results,"recent_stock_movements":movements.results}).to_string();
+  return match ai_answer(&env,question,&context).await?{Some(answer)=>reply(&serde_json::json!({"answer":answer}),200),None=>error("AI provider is not configured or is temporarily unavailable. Configure AI_API_KEY, AI_MODEL and the provider settings.",503)}
  }
  if path=="/api/products"&&method==Method::Get{
   let r=db.prepare("SELECT p.id product_id,p.name,p.description,c.name category_name,v.id variant_id,v.sku,v.size,v.colour,v.price_minor,v.quantity,v.low_stock_threshold,v.active,CASE WHEN p.image_key IS NULL THEN NULL ELSE '/api/images/'||p.image_key END AS image_url FROM products p JOIN product_variants v ON v.product_id=p.id LEFT JOIN categories c ON c.id=p.category_id WHERE p.active=1 AND v.active=1 ORDER BY p.name").all().await?;
