@@ -7,6 +7,7 @@ use uuid::Uuid;
 use worker::*;
 #[derive(Clone,Serialize,Deserialize)] struct User{id:String,email:String,role:String}
 #[derive(Deserialize)] struct BootstrapInput{email:String,password:String}
+#[derive(Deserialize)] struct StaffInput{email:String,password:String,role:String}
 #[derive(Deserialize)] struct VerifyInput{token:String}
 #[derive(Deserialize)] struct ForgotInput{email:String}
 #[derive(Deserialize)] struct ResetInput{token:String,new_password:String}
@@ -41,7 +42,8 @@ async fn issue_email_token(db:&D1Database,user_id:&str,email:&str,purpose:&str,e
   .bind(&[id.into(),user_id.to_string().into(),hash.into(),purpose.to_string().into()])?.run().await?;
  let base=env.var("PUBLIC_BASE_URL")?.to_string().trim_end_matches('/').to_string();
  let action=if purpose=="verify"{"verify"}else{"reset-password"};
- let url=format!("{}/app/{}?token={}",base,action,raw);
+ let page=if purpose=="verify"{"verify.html"}else{"reset-password.html"};
+ let url=format!("{}/app/{}?token={}",base,page,raw);
  let subject=if purpose=="verify"{"Verify your TURBO FASHIONS account"}else{"Reset your TURBO FASHIONS password"};
  let html=format!("<p>Use the secure link below. It expires in 24 hours and can only be used once.</p><p><a href=\"{}\">Continue securely</a></p><p>If you did not request this, ignore this email.</p>",url);
  send_email(env,email,subject,&html).await
@@ -172,6 +174,21 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
    return Err(batch_error)
   }
   return reply(&serde_json::json!({"id":id,"receipt_number":receipt,"total_minor":total}),201)
+ }
+ if path=="/api/admin/users" && method==Method::Post {
+  if user.role!="admin"{return error("Administrator permission required",403)}
+  let input:StaffInput=req.json().await?;
+  let email=input.email.trim().to_lowercase();
+  if !email.contains('@')||input.password.len()<12||input.password.len()>128||!["staff","admin"].contains(&input.role.as_str()){return error("Invalid user details",400)}
+  let id=Uuid::new_v4().to_string();let hash=password_hash(&input.password)?;
+  db.prepare("INSERT INTO users(id,email,password_hash,role) VALUES(?1,?2,?3,?4)")
+   .bind(&[id.clone().into(),email.clone().into(),hash.into(),input.role.into()])?.run().await?;
+  if !issue_email_token(&db,&id,&email,"verify",&env).await? {
+   db.prepare("DELETE FROM email_tokens WHERE user_id=?1").bind(&[id.clone().into()])?.run().await?;
+   db.prepare("DELETE FROM users WHERE id=?1").bind(&[id.into()])?.run().await?;
+   return error("Verification email could not be sent; check email configuration",502)
+  }
+  return reply(&serde_json::json!({"ok":true,"message":"User created. Verification email sent."}),201)
  }
  if path=="/api/dashboard"&&method==Method::Get {
   let sales=db.prepare("SELECT count(*) AS sales_count,COALESCE(sum(total_minor),0) AS revenue_minor FROM sales WHERE created_at>=datetime('now','+3 hours','start of day','-3 hours') AND created_at<datetime('now','+3 hours','start of day','+1 day','-3 hours')").first::<serde_json::Value>(None).await?.unwrap_or_default();
