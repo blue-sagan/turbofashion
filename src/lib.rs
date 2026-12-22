@@ -1,4 +1,6 @@
 use serde::{Deserialize,Serialize};
+use sha2::{Digest, Sha256};
+use wasm_bindgen::JsValue;
 use uuid::Uuid;
 use worker::*;
 #[derive(Clone,Serialize,Deserialize)] struct User{id:String,email:String,role:String}
@@ -7,12 +9,14 @@ use worker::*;
 #[derive(Deserialize)] struct Line{variant_id:String,quantity:i64}
 fn reply<T:Serialize>(v:&T,status:u16)->Result<Response>{Response::from_json(v)?.with_status(status)}
 fn error(s:&str,status:u16)->Result<Response>{reply(&serde_json::json!({"error":s}),status)}
+fn token_hash(token:&str)->String{hex::encode(Sha256::digest(token.as_bytes()))}
+fn jn(value:i64)->JsValue{JsValue::from_f64(value as f64)}
 fn cookie(req:&Request)->Option<String>{req.headers().get("Cookie").ok().flatten()?.split(';').map(str::trim).find_map(|p|{let(k,v)=p.split_once('=')?;(k=="tf_session").then(||v.to_string())})}
 async fn auth(req:&Request,env:&Env)->Result<Option<User>>{
- let Some(token)=cookie(req) else{return Ok(None)};
+ let Some(token)=cookie(req) else{return Ok(None)};let hashed=token_hash(&token);
  let db=env.d1("DB")?;
  db.prepare("SELECT u.id,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?1 AND s.expires_at>datetime('now') AND u.active=1 AND u.verified_at IS NOT NULL")
- .bind(&[token.into()])?.first::<User>(None).await
+ .bind(&[hashed.into()])?.first::<User>(None).await
 }
 #[event(fetch)]
 pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
@@ -27,7 +31,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let m:Movement=req.json().await?;if m.quantity_delta==0||m.reason.trim().is_empty(){return error("A non-zero quantity and reason are required",400)}
   let id=Uuid::new_v4().to_string();
   db.prepare("INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,actor_id,reference_type) VALUES(?1,?2,?3,?4,?5,'manual')")
-   .bind(&[id.clone().into(),m.variant_id.into(),m.quantity_delta.into(),m.reason.into(),user.id.into()])?.run().await?;
+   .bind(&[id.clone().into(),m.variant_id.into(),jn(m.quantity_delta),m.reason.into(),user.id.into()])?.run().await?;
   return reply(&serde_json::json!({"ok":true,"movement_id":id}),201)
  }
  if path=="/api/sales"&&method==Method::Post{
@@ -46,11 +50,11 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   }
   if s.discount_minor>subtotal{return error("Discount exceeds subtotal",400)}
   let id=Uuid::new_v4().to_string();let receipt=format!("TF-{}",Uuid::new_v4().simple());let total=subtotal-s.discount_minor;
-  let mut batch=vec![db.prepare("INSERT INTO sales(id,receipt_number,idempotency_key,staff_id,subtotal_minor,discount_minor,total_minor,payment_method) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)").bind(&[id.clone().into(),receipt.clone().into(),s.idempotency_key.into(),user.id.clone().into(),subtotal.into(),s.discount_minor.into(),total.into(),s.payment_method.into()])?];
+  let mut batch=vec![db.prepare("INSERT INTO sales(id,receipt_number,idempotency_key,staff_id,subtotal_minor,discount_minor,total_minor,payment_method) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)").bind(&[id.clone().into(),receipt.clone().into(),s.idempotency_key.into(),user.id.clone().into(),jn(subtotal),jn(s.discount_minor),jn(total),s.payment_method.into()])?];
   for (v,qty,price,amount) in rows{
    let item=Uuid::new_v4().to_string();
    batch.push(db.prepare("INSERT INTO sale_items(id,sale_id,variant_id,product_name,sku,size,colour,quantity,unit_price_minor,discount_minor,line_total_minor) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10)")
-   .bind(&[item.into(),id.clone().into(),v["id"].as_str().unwrap_or("").to_string().into(),v["name"].as_str().unwrap_or("").to_string().into(),v["sku"].as_str().unwrap_or("").to_string().into(),v["size"].as_str().unwrap_or("").to_string().into(),v["colour"].as_str().unwrap_or("").to_string().into(),qty.into(),price.into(),amount.into()])?);
+   .bind(&[item.into(),id.clone().into(),v["id"].as_str().unwrap_or("").to_string().into(),v["name"].as_str().unwrap_or("").to_string().into(),v["sku"].as_str().unwrap_or("").to_string().into(),v["size"].as_str().unwrap_or("").to_string().into(),v["colour"].as_str().unwrap_or("").to_string().into(),qty.into(),jn(price),jn(amount)])?);
   }
   // D1 batch is atomic. Trigger-generated inventory movements roll back with the sale on any failure.
   db.batch(batch).await?;
@@ -65,7 +69,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   return reply(&serde_json::json!({"sales":r.results}),200)
  }
  if path=="/api/auth/logout"&&method==Method::Post{
-  if let Some(t)=cookie(&req){db.prepare("DELETE FROM sessions WHERE token_hash=?1").bind(&[t.into()])?.run().await?}
+  if let Some(t)=cookie(&req){let hashed=token_hash(&t);db.prepare("DELETE FROM sessions WHERE token_hash=?1").bind(&[hashed.into()])?.run().await?}
   let mut r=Response::empty()?;r.headers_mut().set("Set-Cookie","tf_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0")?;return Ok(r)
  }
  error("Endpoint not implemented",404)
