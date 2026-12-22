@@ -75,7 +75,8 @@ async fn ai_answer(env:&Env,question:&str,context:&str)->Result<Option<String>>{
 }
 fn cookie_value(req:&Request,name:&str)->Option<String>{req.headers().get("Cookie").ok().flatten()?.split(';').map(str::trim).find_map(|p|{let(k,v)=p.split_once('=')?;(k==name).then(||v.to_string())})}
 fn cookie(req:&Request)->Option<String>{cookie_value(req,"tf_session")}
-fn oauth_redirect(location:&str,cookie_value:&str)->Result<Response>{let mut r=Response::ok("")?.with_status(302);r.headers_mut().set("Location",location)?;r.headers_mut().set("Set-Cookie",cookie_value)?;Ok(r)}
+fn oauth_redirect(location:&str,cookie_value:&str)->Result<Response>{let mut r=Response::ok("")?.with_status(302);r.headers_mut().set("Location",location)?;r.headers_mut().append("Set-Cookie",cookie_value)?;r.headers_mut().append("Set-Cookie","tf_google_state=; Path=/api/auth/google; HttpOnly; Secure; SameSite=Lax; Max-Age=0")?;Ok(r)}
+fn form_encode(value:&str)->String{let mut out=String::new();for b in value.bytes(){if b.is_ascii_alphanumeric()||b"-_.~".contains(&b){out.push(b as char)}else{out.push_str(&format!("%{:02X}",b))}}out}
 async fn auth(req:&Request,env:&Env)->Result<Option<User>>{
  let Some(token)=cookie(req) else{return Ok(None)};let hashed=token_hash(&token);
  let db=env.d1("DB")?;
@@ -167,7 +168,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let secret=env.secret("GOOGLE_CLIENT_SECRET")?.to_string();
   let base=env.var("PUBLIC_BASE_URL")?.to_string().trim_end_matches('/').to_string();
   let redirect=format!("{}/api/auth/google/callback",base);
-  let body=format!("code={}&client_id={}&client_secret={}&redirect_uri={}&grant_type=authorization_code",code,client,secret,redirect);
+  let body=format!("code={}&client_id={}&client_secret={}&redirect_uri={}&grant_type=authorization_code",form_encode(&code),form_encode(&client),form_encode(&secret),form_encode(&redirect));
   let headers=Headers::new();headers.set("Content-Type","application/x-www-form-urlencoded")?;
   let mut init=RequestInit::new();init.with_method(Method::Post).with_headers(headers).with_body(Some(JsValue::from_str(&body)));
   let token_request=Request::new_with_init("https://oauth2.googleapis.com/token",&init)?;
@@ -193,7 +194,7 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let hash=token_hash(&raw);let sid=Uuid::new_v4().to_string();
   db.prepare("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?1,?2,?3,datetime('now','+7 days'))")
    .bind(&[sid.into(),record.id.into(),hash.into()])?.run().await?;
-  return oauth_redirect(&format!("{}/app/",base),&format!("tf_session={}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800, tf_google_state=; Path=/api/auth/google; HttpOnly; Secure; SameSite=Lax; Max-Age=0",raw))
+  return oauth_redirect(&format!("{}/app/",base),&format!("tf_session={}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800",raw))
  }
  if path=="/api/auth/login" && method==Method::Post {
   let input:LoginInput=req.json().await?;
