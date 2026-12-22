@@ -323,9 +323,9 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   let url=req.url()?;
   let period=url.query_pairs().find(|(key,_)|key=="period").map(|(_,value)|value.to_string()).unwrap_or_else(||"day".to_string());
   let filter=match period.as_str(){
-   "week"=>"strftime('%Y-%W',created_at)=strftime('%Y-%W','now')",
-   "month"=>"strftime('%Y-%m',created_at)=strftime('%Y-%m','now')",
-   _=>"date(created_at)=date('now')"
+   "week"=>"strftime('%Y-%W',created_at,'+3 hours')=strftime('%Y-%W','now','+3 hours')",
+   "month"=>"strftime('%Y-%m',created_at,'+3 hours')=strftime('%Y-%m','now','+3 hours')",
+   _=>"date(created_at,'+3 hours')=date('now','+3 hours')"
   };
   let summary_sql=format!("SELECT count(*) AS movement_count,COALESCE(sum(CASE WHEN quantity_delta>0 THEN quantity_delta ELSE 0 END),0) AS intake_units,COALESCE(sum(CASE WHEN quantity_delta<0 THEN -quantity_delta ELSE 0 END),0) AS outtake_units FROM inventory_movements WHERE {}",filter);
   let summary=db.prepare(summary_sql).first::<serde_json::Value>(None).await?.unwrap_or_default();
