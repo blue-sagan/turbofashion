@@ -1,9 +1,13 @@
 use serde::{Deserialize,Serialize};
+use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use uuid::Uuid;
 use worker::*;
 #[derive(Clone,Serialize,Deserialize)] struct User{id:String,email:String,role:String}
+#[derive(Deserialize)] struct LoginInput{email:String,password:String}
+#[derive(Deserialize)] struct LoginRow{id:String,email:String,role:String,password_hash:String}
+#[derive(Deserialize)] struct ProductInput{name:String,category:String,sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,quantity:i64}
 #[derive(Deserialize)] struct Movement{variant_id:String,quantity_delta:i64,reason:String}
 #[derive(Deserialize)] struct Sale{ idempotency_key:String,payment_method:String,discount_minor:i64,items:Vec<Line> }
 #[derive(Deserialize)] struct Line{variant_id:String,quantity:i64}
@@ -23,6 +27,23 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
  let path=req.path();let method=req.method();
  if path=="/api/health"{return reply(&serde_json::json!({"ok":true,"service":"turbo-fashions"}),200)}
  if !path.starts_with("/api/"){return Response::error("Not found",404)}
+ if path=="/api/auth/login" && method==Method::Post {
+  let input:LoginInput=req.json().await?;
+  if input.email.trim().is_empty() || input.password.is_empty() || input.password.len()>256 {return error("Invalid email or password",401)}
+  let db=env.d1("DB")?;
+  let record=db.prepare("SELECT id,email,role,password_hash FROM users WHERE email=?1 COLLATE NOCASE AND active=1 AND verified_at IS NOT NULL")
+   .bind(&[input.email.trim().to_lowercase().into()])?.first::<LoginRow>(None).await?;
+  let Some(record)=record else{return error("Invalid email or password",401)};
+  let Ok(parsed)=PasswordHash::new(&record.password_hash) else{return error("Invalid email or password",401)};
+  if Argon2::default().verify_password(input.password.as_bytes(),&parsed).is_err(){return error("Invalid email or password",401)}
+  let raw= format!("{}{}",Uuid::new_v4().simple(),Uuid::new_v4().simple());
+  let hash=token_hash(&raw);let sid=Uuid::new_v4().to_string();
+  db.prepare("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?1,?2,?3,datetime('now','+7 days'))")
+   .bind(&[sid.into(),record.id.clone().into(),hash.into()])?.run().await?;
+  let mut response=reply(&serde_json::json!({"user":{"id":record.id,"email":record.email,"role":record.role}}),200)?;
+  response.headers_mut().set("Set-Cookie",&format!("tf_session={}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800",raw))?;
+  return Ok(response)
+ }
  let user=match auth(&req,&env).await?{Some(u)=>u,None=>return error("Authentication required",401)};
  let db=env.d1("DB")?;
  if path=="/api/me"{return reply(&serde_json::json!({"user":user}),200)}
@@ -50,15 +71,44 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   }
   if s.discount_minor>subtotal{return error("Discount exceeds subtotal",400)}
   let id=Uuid::new_v4().to_string();let receipt=format!("TF-{}",Uuid::new_v4().simple());let total=subtotal-s.discount_minor;
-  let mut batch=vec![db.prepare("INSERT INTO sales(id,receipt_number,idempotency_key,staff_id,subtotal_minor,discount_minor,total_minor,payment_method) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)").bind(&[id.clone().into(),receipt.clone().into(),s.idempotency_key.into(),user.id.clone().into(),jn(subtotal),jn(s.discount_minor),jn(total),s.payment_method.into()])?];
+  let mut batch=vec![db.prepare("INSERT INTO sales(id,receipt_number,idempotency_key,staff_id,subtotal_minor,discount_minor,total_minor,payment_method) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)").bind(&[id.clone().into(),receipt.clone().into(),s.idempotency_key.clone().into(),user.id.clone().into(),jn(subtotal),jn(s.discount_minor),jn(total),s.payment_method.into()])?];
   for (v,qty,price,amount) in rows{
    let item=Uuid::new_v4().to_string();
    batch.push(db.prepare("INSERT INTO sale_items(id,sale_id,variant_id,product_name,sku,size,colour,quantity,unit_price_minor,discount_minor,line_total_minor) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10)")
    .bind(&[item.into(),id.clone().into(),v["id"].as_str().unwrap_or("").to_string().into(),v["name"].as_str().unwrap_or("").to_string().into(),v["sku"].as_str().unwrap_or("").to_string().into(),v["size"].as_str().unwrap_or("").to_string().into(),v["colour"].as_str().unwrap_or("").to_string().into(),jn(qty),jn(price),jn(amount)])?);
   }
   // D1 batch is atomic. Trigger-generated inventory movements roll back with the sale on any failure.
-  db.batch(batch).await?;
+  if let Err(batch_error)=db.batch(batch).await {
+   if let Some(existing)=db.prepare("SELECT id,receipt_number,total_minor FROM sales WHERE idempotency_key=?1").bind(&[s.idempotency_key.clone().into()])?.first::<serde_json::Value>(None).await? {return reply(&existing,200)}
+   if batch_error.to_string().contains("Insufficient stock"){return error("Insufficient stock to complete this sale",409)}
+   return Err(batch_error)
+  }
   return reply(&serde_json::json!({"id":id,"receipt_number":receipt,"total_minor":total}),201)
+ }
+ if path=="/api/dashboard"&&method==Method::Get {
+  let sales=db.prepare("SELECT count(*) AS sales_count,COALESCE(sum(total_minor),0) AS revenue_minor FROM sales WHERE created_at>=datetime('now','+3 hours','start of day','-3 hours') AND created_at<datetime('now','+3 hours','start of day','+1 day','-3 hours')").first::<serde_json::Value>(None).await?.unwrap_or_default();
+  let stock=db.prepare("SELECT COALESCE(sum(price_minor*quantity),0) AS stock_value_minor,sum(CASE WHEN quantity<=low_stock_threshold THEN 1 ELSE 0 END) AS low_stock_count FROM product_variants WHERE active=1").first::<serde_json::Value>(None).await?.unwrap_or_default();
+  let low=db.prepare("SELECT p.name,v.sku,v.quantity,v.low_stock_threshold FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND v.quantity<=v.low_stock_threshold ORDER BY v.quantity ASC LIMIT 20").all().await?;
+  let activity=db.prepare("SELECT p.name||' · '||m.reason AS description,m.created_at FROM inventory_movements m JOIN product_variants v ON v.id=m.variant_id JOIN products p ON p.id=v.product_id ORDER BY m.created_at DESC LIMIT 10").all().await?;
+  return reply(&serde_json::json!({"sales_count":sales["sales_count"],"revenue_minor":sales["revenue_minor"],"stock_value_minor":stock["stock_value_minor"],"low_stock_count":stock["low_stock_count"],"low_stock":low.results,"recent_activity":activity.results}),200)
+ }
+ if path=="/api/products"&&method==Method::Post {
+  if user.role!="admin"{return error("Administrator permission required",403)}
+  let p:ProductInput=req.json().await?;
+  if p.name.trim().is_empty()||p.category.trim().is_empty()||p.sku.trim().is_empty()||p.price_minor<0||p.quantity<0{return error("Invalid product details",400)}
+  let category_id=Uuid::new_v4().to_string();let product_id=Uuid::new_v4().to_string();let variant_id=Uuid::new_v4().to_string();
+  let mut statements=vec![
+   db.prepare("INSERT INTO categories(id,name) VALUES(?1,?2) ON CONFLICT(name) DO NOTHING").bind(&[category_id.clone().into(),p.category.trim().to_string().into()])?,
+   db.prepare("INSERT INTO products(id,category_id,name) VALUES(?1,(SELECT id FROM categories WHERE name=?2),?3)").bind(&[product_id.clone().into(),p.category.trim().to_string().into(),p.name.trim().to_string().into()])?,
+   db.prepare("INSERT INTO product_variants(id,product_id,sku,size,colour,price_minor,quantity) VALUES(?1,?2,?3,?4,?5,?6,0)").bind(&[variant_id.clone().into(),product_id.clone().into(),p.sku.trim().to_string().into(),p.size.unwrap_or_default().into(),p.colour.unwrap_or_default().into(),jn(p.price_minor)])?
+  ];
+  if p.quantity>0 {statements.push(db.prepare("INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,actor_id,reference_type) VALUES(?1,?2,?3,'Opening stock',?4,'product_creation')").bind(&[Uuid::new_v4().to_string().into(),variant_id.clone().into(),jn(p.quantity),user.id.clone().into()])?);}
+  db.batch(statements).await?;
+  return reply(&serde_json::json!({"product_id":product_id,"variant_id":variant_id}),201)
+ }
+ if path=="/api/inventory/movements"&&method==Method::Get {
+  let r=db.prepare("SELECT m.id,m.quantity_delta,m.reason,m.created_at,p.name AS product_name FROM inventory_movements m JOIN product_variants v ON v.id=m.variant_id JOIN products p ON p.id=v.product_id ORDER BY m.created_at DESC LIMIT 100").all().await?;
+  return reply(&serde_json::json!({"movements":r.results}),200)
  }
  if path=="/api/products"&&method==Method::Get{
   let r=db.prepare("SELECT p.id product_id,p.name,v.id variant_id,v.sku,v.size,v.colour,v.price_minor,v.quantity,v.low_stock_threshold,v.active,p.image_key FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.active=1 AND v.active=1 ORDER BY p.name").all().await?;
