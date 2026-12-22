@@ -15,6 +15,7 @@ use worker::*;
 #[derive(Deserialize)] struct LoginRow{id:String,email:String,role:String,password_hash:String}
 #[derive(Deserialize)] struct ProductInput{name:String,category:String,sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,quantity:i64,description:Option<String>}
 #[derive(Deserialize)] struct ProductEdit{variant_id:String,name:String,category:String,sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,description:Option<String>}
+#[derive(Deserialize)] struct VariantInput{sku:String,size:Option<String>,colour:Option<String>,price_minor:i64,quantity:i64,low_stock_threshold:i64}
 #[derive(Deserialize)] struct Movement{variant_id:String,quantity_delta:i64,reason:String}
 #[derive(Deserialize)] struct Sale{ idempotency_key:String,payment_method:String,discount_minor:i64,customer_name:Option<String>,customer_email:Option<String>,customer_phone:Option<String>,items:Vec<Line> }
 #[derive(Deserialize)] struct Line{variant_id:String,quantity:i64}
@@ -255,6 +256,20 @@ pub async fn main(mut req:Request,env:Env,_ctx:Context)->Result<Response>{
   if p.quantity>0 {statements.push(db.prepare("INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,actor_id,reference_type) VALUES(?1,?2,?3,'Opening stock',?4,'product_creation')").bind(&[Uuid::new_v4().to_string().into(),variant_id.clone().into(),jn(p.quantity),user.id.clone().into()])?);}
   db.batch(statements).await?;
   return reply(&serde_json::json!({"product_id":product_id,"variant_id":variant_id}),201)
+ }
+ if path.starts_with("/api/products/") && path.ends_with("/variants") && method==Method::Post {
+  if user.role!="admin"{return error("Administrator permission required",403)}
+  let product_id=path.split('/').nth(3).unwrap_or("");
+  if product_id.is_empty(){return error("Product not found",404)}
+  let v:VariantInput=req.json().await?;
+  if v.sku.trim().is_empty()||v.price_minor<0||v.quantity<0||v.low_stock_threshold<0{return error("Invalid variant details",400)}
+  let variant_id=Uuid::new_v4().to_string();
+  let mut statements=vec![db.prepare("INSERT INTO product_variants(id,product_id,sku,size,colour,price_minor,quantity,low_stock_threshold) VALUES(?1,?2,?3,?4,?5,?6,0,?7)")
+   .bind(&[variant_id.clone().into(),product_id.to_string().into(),v.sku.trim().to_string().into(),v.size.unwrap_or_default().into(),v.colour.unwrap_or_default().into(),jn(v.price_minor),jn(v.low_stock_threshold)])?];
+  if v.quantity>0{statements.push(db.prepare("INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,actor_id,reference_type) VALUES(?1,?2,?3,'Opening stock',?4,'variant_creation')")
+   .bind(&[Uuid::new_v4().to_string().into(),variant_id.clone().into(),jn(v.quantity),user.id.clone().into()])?);}
+  db.batch(statements).await?;
+  return reply(&serde_json::json!({"variant_id":variant_id}),201)
  }
  if path.starts_with("/api/products/") && path.ends_with("/image") && method==Method::Post {
   if user.role!="admin"{return error("Administrator permission required",403)}
